@@ -27,10 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Composable
 fun BreathingPacer(
@@ -149,7 +150,7 @@ fun BreathingPacer(
 
             val exhaleSteps = exhaleDurationMs / 16
             for (i in 0..exhaleSteps) {
-                progress = 1f - (i.toFloat() / exhaleSteps)
+                progress = i.toFloat() / exhaleSteps
                 delay(16)
             }
 
@@ -157,52 +158,72 @@ fun BreathingPacer(
         }
     }
 
-    val currentColor = if (phase == BreathingPhase.INHALE) InhaleColor else ExhaleColor
-    val phaseText = if (phase == BreathingPhase.INHALE) "Breathe In" else "Breathe Out"
+    val phaseText = if (phase == BreathingPhase.INHALE) "Inhale" else "Exhale"
 
     Box(
         modifier = modifier.size(240.dp).aspectRatio(1f),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-            val maxRadius = size.minDimension / 2f
-            val minRadius = maxRadius * 0.35f
-            val currentRadius = minRadius + (maxRadius - minRadius) * progress
+            val radius = size.minDimension / 2f
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+            val left = centerX - radius
+            val right = centerX + radius
+            val top = centerY - radius
+            val bottom = centerY + radius
+            val circlePath = Path().apply {
+                addOval(Rect(left, top, right, bottom))
+            }
+
+            val illuminatedPath = Path()
+            val boundaryAngle = PI * (progress - 0.5f)
+            val boundaryOffset = sin(boundaryAngle).toFloat()
+
+            illuminatedPath.moveTo(left, top)
+
+            val samples = 160
+            for (i in 0..samples) {
+                val u = -1f + (2f * i / samples)
+                val halfWidth = radius * sqrt(1f - u * u)
+                val boundaryX = centerX + halfWidth * boundaryOffset
+                val y = centerY + radius * u
+
+                if (i == 0) {
+                    illuminatedPath.moveTo(left, y)
+                } else {
+                    illuminatedPath.lineTo(boundaryX, y)
+                }
+            }
+
+            illuminatedPath.lineTo(left, bottom)
+            illuminatedPath.close()
+
+            if (phase == BreathingPhase.INHALE) {
+                drawCircle(color = ExhaleColor, radius = radius)
+                clipPath(circlePath) {
+                    drawPath(illuminatedPath, InhaleColor)
+                }
+            } else {
+                drawCircle(color = InhaleColor, radius = radius)
+                clipPath(circlePath) {
+                    drawPath(illuminatedPath, ExhaleColor)
+                }
+            }
 
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        currentColor.copy(alpha = 0.3f * progress),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width / 2, size.height / 2),
-                    radius = currentRadius * 1.3f
+                color = Color.White.copy(alpha = 0.35f),
+                radius = radius,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 2.dp.toPx()
                 )
-            )
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        currentColor.copy(alpha = 0.6f),
-                        currentColor.copy(alpha = 0.2f)
-                    ),
-                    center = Offset(size.width / 2, size.height / 2),
-                    radius = currentRadius
-                ),
-                radius = currentRadius
-            )
-
-            drawCircle(
-                color = currentColor.copy(alpha = 0.8f),
-                radius = currentRadius,
-                style = Stroke(width = 3.dp.toPx())
             )
         }
 
         Text(
             text = phaseText,
             style = MaterialTheme.typography.titleMedium,
-            color = currentColor,
+            color = Color.White,
             fontWeight = FontWeight.SemiBold,
             fontSize = 16.sp
         )

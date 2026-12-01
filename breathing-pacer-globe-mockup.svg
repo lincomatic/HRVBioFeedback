@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720">
+  <defs>
+    <clipPath id="inhaleLeft">
+      <circle cx="360" cy="350" r="220"/>
+    </clipPath>
+    <clipPath id="exhaleRight">
+      <circle cx="840" cy="350" r="220"/>
+    </clipPath>
+  </defs>
+
+  <!-- Plain app background -->
+  <rect width="1200" height="720" fill="#0D1117"/>
+
+  <circle cx="360" cy="350" r="220" fill="#7E57C2"/>
+  <g clip-path="url(#inhaleLeft)">
+    <rect x="140" y="130" width="220" height="440" fill="#26C6DA"/>
+    <!-- Curved globe-style terminator -->
+    <ellipse cx="360" cy="350" rx="92" ry="220" fill="#26C6DA"/>
+  </g>
+  <circle cx="360" cy="350" r="220"
+          fill="none" stroke="#E6EDF3" stroke-opacity=".35" stroke-width="3"/>
+  <text x="360" y="356" text-anchor="middle"
+        fill="#FFFFFF" font-family="Segoe UI, Arial, sans-serif"
+        font-size="42" font-weight="700">Inhale</text>
+
+  <circle cx="840" cy="350" r="220" fill="#26C6DA"/>
+  <g clip-path="url(#exhaleRight)">
+    <rect x="620" y="130" width="220" height="440" fill="#7E57C2"/>
+    <!-- Curved globe-style terminator -->
+    <ellipse cx="840" cy="350" rx="92" ry="220" fill="#7E57C2"/>
+  </g>
+  <circle cx="840" cy="350" r="220"
+          fill="none" stroke="#E6EDF3" stroke-opacity=".35" stroke-width="3"/>
+  <text x="840" y="356" text-anchor="middle"
+        fill="#FFFFFF" font-family="Segoe UI, Arial, sans-serif"
+        font-size="42" font-weight="700">Exhale</text>
+
+</svg>
