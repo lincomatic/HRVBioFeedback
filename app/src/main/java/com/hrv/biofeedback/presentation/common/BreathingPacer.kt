@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -41,7 +42,6 @@ import com.hrv.biofeedback.presentation.theme.InhaleColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -57,10 +57,6 @@ fun BreathingPacer(
     onPhaseChange: ((BreathingPhase, Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val cycleDurationMs = ((60.0 / breathingRate) * 1000).toInt()
-    val inhaleDurationMs = (cycleDurationMs * inhaleRatio).toInt()
-    val exhaleDurationMs = cycleDurationMs - inhaleDurationMs
-
     var phase by remember { mutableStateOf(BreathingPhase.INHALE) }
     var progress by remember { mutableFloatStateOf(0f) }
     var cycleCount by remember { mutableIntStateOf(0) }
@@ -83,78 +79,91 @@ fun BreathingPacer(
     }
 
     DisposableEffect(audioCuesEnabled) {
-        onDispose { tonePlayer?.stop() }
+        onDispose {
+            tonePlayer?.stop()
+            vibrator?.cancel()
+        }
     }
 
     LaunchedEffect(breathingRate, inhaleRatio, audioCuesEnabled, audioVolume) {
         cycleCount = 0
         tonePlayer?.setVolume(audioVolume)
 
+        val safeBreathingRate = breathingRate.coerceAtLeast(0.1)
+        val safeInhaleRatio = inhaleRatio.coerceIn(0.05f, 0.95f)
+        val cycleDurationMs = ((60_000.0 / safeBreathingRate)).toLong().coerceAtLeast(1L)
+        val inhaleDurationMs = (cycleDurationMs * safeInhaleRatio).toLong().coerceAtLeast(1L)
+        val exhaleDurationMs = (cycleDurationMs - inhaleDurationMs).coerceAtLeast(1L)
+        val cycleStartNanos = System.nanoTime()
+        var lastPhase: BreathingPhase? = null
+        var lastCycleIndex = -1L
+
         while (true) {
-            // --- INHALE ---
-            phase = BreathingPhase.INHALE
-            onPhaseChange?.invoke(BreathingPhase.INHALE, cycleCount)
+            val elapsedNanos = System.nanoTime() - cycleStartNanos
+            val elapsedMs = (elapsedNanos / 1_000_000L).coerceAtLeast(0L)
+            val cycleIndex = elapsedMs / cycleDurationMs
+            val cycleOffsetMs = elapsedMs - cycleIndex * cycleDurationMs
 
-            // Vibration: gentle ramp-up pattern for inhale
-            if (vibrationEnabled && vibrator != null) {
-                launch {
-                    try {
-                        // Sustained gentle vibration during inhale
-                        val effect = VibrationEffect.createWaveform(
-                            longArrayOf(0, 100, 200, 100, 200, 100, 200, 100),
-                            intArrayOf(0, 40, 0, 60, 0, 80, 0, 100),
-                            -1 // no repeat
-                        )
-                        vibrator.vibrate(effect)
-                    } catch (_: Exception) {}
+            cycleCount = cycleIndex.toInt()
+            val newPhase = if (cycleOffsetMs < inhaleDurationMs) {
+                BreathingPhase.INHALE
+            } else {
+                BreathingPhase.EXHALE
+            }
+            progress = if (newPhase == BreathingPhase.INHALE) {
+                (cycleOffsetMs.toFloat() / inhaleDurationMs).coerceIn(0f, 1f)
+            } else {
+                ((cycleOffsetMs - inhaleDurationMs).toFloat() / exhaleDurationMs)
+                    .coerceIn(0f, 1f)
+            }
+
+            if (newPhase != lastPhase || cycleIndex != lastCycleIndex) {
+                phase = newPhase
+                onPhaseChange?.invoke(newPhase, cycleCount)
+
+                if (vibrationEnabled && vibrator != null) {
+                    launch {
+                        try {
+                            vibrator.cancel()
+                            if (vibrator.hasVibrator()) {
+                                vibrator.vibrate(
+                                    VibrationEffect.createOneShot(
+                                        80,
+                                        VibrationEffect.DEFAULT_AMPLITUDE
+                                    )
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(
+                                "BreathingPacer",
+                                "Unable to vibrate at ${newPhase.name.lowercase()}",
+                                t
+                            )
+                        }
+                    }
                 }
-            }
 
-            // Audio: rising tone during entire inhale
-            if (audioCuesEnabled && tonePlayer != null) {
-                launch(Dispatchers.Default) {
-                    tonePlayer.playRisingTone(inhaleDurationMs)
+                tonePlayer?.stop()
+                if (audioCuesEnabled && tonePlayer != null) {
+                    launch(Dispatchers.Default) {
+                        val remainingMs = if (newPhase == BreathingPhase.INHALE) {
+                            inhaleDurationMs - cycleOffsetMs
+                        } else {
+                            exhaleDurationMs - (cycleOffsetMs - inhaleDurationMs)
+                        }
+                        if (newPhase == BreathingPhase.INHALE) {
+                            tonePlayer.playRisingTone(remainingMs.coerceAtLeast(1L).toInt())
+                        } else {
+                            tonePlayer.playFallingTone(remainingMs.coerceAtLeast(1L).toInt())
+                        }
+                    }
                 }
+
+                lastPhase = newPhase
+                lastCycleIndex = cycleIndex
             }
 
-            val inhaleSteps = inhaleDurationMs / 16
-            for (i in 0..inhaleSteps) {
-                progress = i.toFloat() / inhaleSteps
-                delay(16)
-            }
-
-            // --- EXHALE ---
-            phase = BreathingPhase.EXHALE
-            onPhaseChange?.invoke(BreathingPhase.EXHALE, cycleCount)
-
-            // Vibration: gentle fading pattern for exhale
-            if (vibrationEnabled && vibrator != null) {
-                launch {
-                    try {
-                        val effect = VibrationEffect.createWaveform(
-                            longArrayOf(0, 100, 200, 100, 200, 100, 200, 100),
-                            intArrayOf(0, 100, 0, 80, 0, 60, 0, 40),
-                            -1
-                        )
-                        vibrator.vibrate(effect)
-                    } catch (_: Exception) {}
-                }
-            }
-
-            // Audio: falling tone during entire exhale
-            if (audioCuesEnabled && tonePlayer != null) {
-                launch(Dispatchers.Default) {
-                    tonePlayer.playFallingTone(exhaleDurationMs)
-                }
-            }
-
-            val exhaleSteps = exhaleDurationMs / 16
-            for (i in 0..exhaleSteps) {
-                progress = i.toFloat() / exhaleSteps
-                delay(16)
-            }
-
-            cycleCount++
+            delay(16)
         }
     }
 
@@ -240,6 +249,7 @@ private class BreathingTonePlayer(private var volume: Int) {
     }
 
     private var audioTrack: AudioTrack? = null
+    private var generation = 0L
 
     fun setVolume(v: Int) { volume = v }
 
@@ -254,6 +264,11 @@ private class BreathingTonePlayer(private var volume: Int) {
     }
 
     fun stop() {
+        generation++
+        stopTrack()
+    }
+
+    private fun stopTrack() {
         try {
             audioTrack?.stop()
             audioTrack?.release()
@@ -262,7 +277,8 @@ private class BreathingTonePlayer(private var volume: Int) {
     }
 
     private fun playToneSweep(startFreq: Double, endFreq: Double, durationMs: Int) {
-        stop()
+        val currentGeneration = ++generation
+        stopTrack()
 
         val numSamples = SAMPLE_RATE * durationMs / 1000
         if (numSamples <= 0) return
@@ -293,6 +309,8 @@ private class BreathingTonePlayer(private var volume: Int) {
             // Accumulate phase (prevents discontinuities in frequency sweep)
             phaseAccum += 2.0 * PI * freq / SAMPLE_RATE
         }
+
+        if (generation != currentGeneration) return
 
         try {
             val bufferSize = samples.size * 2 // 16-bit = 2 bytes per sample

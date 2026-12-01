@@ -1,3 +1,17 @@
+20261201-13:35
+- fix vibration bug
+- change behavior so only a pulse at the beginning of each phase, not continuous
+
+20261201-13:06
+- change breath pacer from expanding/contracting circle to left/right moon phase sweep
+• Breathing pacer timing audit found fixed 16 ms step loops were CPU-load-sensitive because delay(16) is not wall-clock compensation.
+• Phase progress and cycle callbacks could drift, and inhaleSteps/exhaleSteps could reach zero for short durations.
+• Breathing-rate and inhale-ratio values lacked local validation.
+• Vibration/audio cues ran independently of a monotonic cycle deadline.
+• Breathing pacer loop is being changed to a monotonic elapsed-time cycle that catches up after frame delays and triggers phase/cycle callbacks at elapsed boundaries.
+-> fixed breath pacer timing bugs
+
+20261201-11:18
 •
 Stream stalls retry only the affected stream.
 •
