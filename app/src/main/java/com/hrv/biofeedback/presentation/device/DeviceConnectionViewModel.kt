@@ -34,16 +34,34 @@ class DeviceConnectionViewModel @Inject constructor(
     private val _discoveredDevices = MutableStateFlow<List<BleDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<BleDevice>> = _discoveredDevices.asStateFlow()
 
+    private val _connectingDeviceName = MutableStateFlow<String?>(null)
+    val connectingDeviceName: StateFlow<String?> = _connectingDeviceName.asStateFlow()
+
+    private val _connectingDeviceId = MutableStateFlow<String?>(null)
+    val connectingDeviceId: StateFlow<String?> = _connectingDeviceId.asStateFlow()
+
     private var scanJob: Job? = null
     private var autoReconnectAttempted = false
     private var permissionsGranted = false
 
     init {
         viewModelScope.launch {
+            val savedName = userPreferences.lastConnectedDeviceName.first()
+            if (!savedName.isNullOrBlank()) {
+                _connectingDeviceName.value = savedName
+            }
+        }
+
+        viewModelScope.launch {
             connectionState.collect { state ->
                 when (state) {
                     is ConnectionState.Connected -> {
-                        userPreferences.setLastConnectedDeviceId(state.deviceId)
+                        _connectingDeviceName.value = state.deviceName
+                        _connectingDeviceId.value = state.deviceId
+                        userPreferences.setLastConnectedDevice(
+                            deviceId = state.deviceId,
+                            deviceName = state.deviceName
+                        )
                         stopScan()
                     }
 
@@ -100,6 +118,13 @@ class DeviceConnectionViewModel @Inject constructor(
 
             val lastDeviceId = userPreferences.lastConnectedDeviceId.first()
             if (!lastDeviceId.isNullOrBlank()) {
+                _connectingDeviceId.value = lastDeviceId
+                val savedName = userPreferences.lastConnectedDeviceName.first()
+                if (!savedName.isNullOrBlank()) {
+                    _connectingDeviceName.value = savedName
+                } else {
+                    _connectingDeviceName.value = null
+                }
                 hrDataSource.connect(lastDeviceId)
             }
         }
@@ -115,6 +140,16 @@ class DeviceConnectionViewModel @Inject constructor(
         val state = connectionState.value
         if (state is ConnectionState.Connected && state.deviceId == deviceId) return
         if (state is ConnectionState.Connecting) return
+
+        val discoveredName = _discoveredDevices.value
+            .firstOrNull { it.deviceId == deviceId }
+            ?.name
+        _connectingDeviceId.value = deviceId
+        if (!discoveredName.isNullOrBlank()) {
+            _connectingDeviceName.value = discoveredName
+        } else {
+            _connectingDeviceName.value = null
+        }
 
         viewModelScope.launch {
             hrDataSource.connect(deviceId)

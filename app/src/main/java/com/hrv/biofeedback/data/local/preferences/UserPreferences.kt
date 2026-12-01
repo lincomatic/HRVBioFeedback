@@ -66,6 +66,7 @@ class UserPreferences @Inject constructor(
         val FITNESS_LEVEL = stringPreferencesKey("fitness_level")
         val CONDITIONS = stringPreferencesKey("conditions")
         val LAST_CONNECTED_DEVICE_ID = stringPreferencesKey("last_connected_device_id")
+        val LAST_CONNECTED_DEVICE_NAME = stringPreferencesKey("last_connected_device_name")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -95,6 +96,10 @@ class UserPreferences @Inject constructor(
         prefs[Keys.LAST_CONNECTED_DEVICE_ID]
     }
 
+    val lastConnectedDeviceName: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LAST_CONNECTED_DEVICE_NAME]
+    }
+
     suspend fun setSessionDuration(minutes: Int) { context.dataStore.edit { it[Keys.SESSION_DURATION] = minutes } }
     suspend fun setBreathingRate(rate: Double) { context.dataStore.edit { it[Keys.BREATHING_RATE] = rate } }
     suspend fun setInhaleRatio(ratio: Double) { context.dataStore.edit { it[Keys.INHALE_RATIO] = ratio } }
@@ -109,12 +114,21 @@ class UserPreferences @Inject constructor(
     suspend fun setWeightKg(kg: Int) { context.dataStore.edit { it[Keys.WEIGHT_KG] = kg } }
     suspend fun setFitnessLevel(level: String) { context.dataStore.edit { it[Keys.FITNESS_LEVEL] = level } }
     suspend fun setConditions(conditions: String) { context.dataStore.edit { it[Keys.CONDITIONS] = conditions } }
-    suspend fun setLastConnectedDeviceId(deviceId: String?) {
+    suspend fun setLastConnectedDevice(
+        deviceId: String?,
+        deviceName: String? = null
+    ) {
         context.dataStore.edit { prefs ->
             if (deviceId.isNullOrBlank()) {
                 prefs.remove(Keys.LAST_CONNECTED_DEVICE_ID)
+                prefs.remove(Keys.LAST_CONNECTED_DEVICE_NAME)
             } else {
                 prefs[Keys.LAST_CONNECTED_DEVICE_ID] = deviceId
+                if (!deviceName.isNullOrBlank()) {
+                    prefs[Keys.LAST_CONNECTED_DEVICE_NAME] = deviceName
+                } else {
+                    prefs.remove(Keys.LAST_CONNECTED_DEVICE_NAME)
+                }
             }
         }
     }

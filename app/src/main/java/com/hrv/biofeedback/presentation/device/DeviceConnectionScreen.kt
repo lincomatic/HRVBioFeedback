@@ -62,6 +62,8 @@ fun DeviceConnectionScreen(
     val devices by viewModel.discoveredDevices.collectAsStateWithLifecycle()
     val currentHr by viewModel.currentHr.collectAsStateWithLifecycle()
     val batteryLevel by viewModel.batteryLevel.collectAsStateWithLifecycle()
+    val connectingDeviceName by viewModel.connectingDeviceName.collectAsStateWithLifecycle()
+    val connectingDeviceId by viewModel.connectingDeviceId.collectAsStateWithLifecycle()
 
     val blePermissions = rememberMultiplePermissionsState(
         permissions = buildList {
@@ -132,7 +134,11 @@ fun DeviceConnectionScreen(
                             text = when (val state = connectionState) {
                                 is ConnectionState.Disconnected -> "Not Connected"
                                 is ConnectionState.Scanning -> "Scanning..."
-                                is ConnectionState.Connecting -> "Connecting..."
+                                is ConnectionState.Connecting -> {
+                                    connectingDeviceName?.let { "Connecting to $it" }
+                                        ?: connectingDeviceId?.let { "Connecting to $it" }
+                                        ?: "Connecting..."
+                                }
                                 is ConnectionState.Connected -> "Connected to ${state.deviceName}"
                                 is ConnectionState.Error -> state.message
                             },
