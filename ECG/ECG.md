@@ -129,27 +129,36 @@ The attached reference image is inspiration for the presentation:
 
 ## 6. Controls and States
 
-### 6.1 Transport pause/resume (authoritative)
+### 6.1 Plot/Pause control
 
-- Provide a **Pause/Resume** control.
-- **Pause/Resume controls ECG transport state, not only plot state.**
-- Pausing stops live ECG transport/collection for ECG mode.
-- While paused, no new ECG samples are appended to the in-memory buffer.
-- If recording is active, the recording remains in the current session context,
-  but no new samples are written while transport is paused.
-- Resuming restarts live ECG transport and resumes plotting from the latest
-  newly received data.
+- Provide a **Plot/Pause** control.
+- When the plot is active, the control is labeled **Pause**.
+- When plotting is paused, the control is labeled **Plot**.
+- Pause freezes only plotting.
+- ECG acquisition and active recording continue while plotting is paused.
+- Samples acquired during a pause remain in the circular buffer.
+- Plot resumes at the latest realtime data.
+
+### 6.1.1 ECG and H10 stream status
+
+- The flashing heart icon indicates native H10 heart-rate packet activity.
+- The text label **ECG** indicates ECG acquisition packet status:
+  - green when ECG packets have arrived within the ECG activity timeout;
+  - red when no ECG packet has arrived within that timeout.
+- The ECG activity timeout is 1 second.
+- Pausing plotting does not change ECG streaming status when acquisition
+  remains active.
 
 ### 6.2 Stop
 
-- Provide a **Stop** control next to Pause/Resume.
+- Provide a **Stop** control next to Plot/Pause.
 - Stop:
   - ends ECG acquisition;
   - finalizes an active recording;
   - retains the circular buffer for inspection until the ECG session is
     discarded;
   - leaves the latest retained waveform visible.
-- Stop is distinct from transport Pause/Resume and is distinct from stopping recording with
+- Stop is distinct from Plot/Pause and is distinct from stopping recording with
   the Record control.
 
 ### 6.3 Record
@@ -221,8 +230,8 @@ The implicit file format constants are:
 
 Chart gestures are enabled in Live, Paused, and Stopped plot states.
 
-- Gestures do not change ECG transport state.
-- Entering transport Paused is done by the Pause/Resume control, not by chart
+- Gestures do not change ECG transport state or plot pause state.
+- Entering plot Paused is done by the Plot/Pause control, not by chart
   gestures.
 - While paused or stopped:
   - a two-finger pinch zooms/unzooms the X-axis;
@@ -246,7 +255,7 @@ Chart gestures are enabled in Live, Paused, and Stopped plot states.
 - Portrait and landscape layouts share the same ECG session, acquisition
   stream, circular buffer, and recording state.
 - The chart receives the dominant screen area in both orientations.
-- In landscape, maximize chart width and height while keeping Pause/Resume,
+- In landscape, maximize chart width and height while keeping Plot/Pause,
   Stop, Record, and heart rate accessible.
 - Orientation changes must not restart acquisition, create duplicate stream
   collectors, or interrupt recording.
@@ -296,7 +305,7 @@ acquisition and active recording continue, while rendering remains stopped.
   of the plot width is occupied.
 - Stream interruptions produce visible gaps and preserve elapsed-time
   alignment.
-- Pause/Resume controls transport state (stream on/off), not plot-only state.
+- Plot/Pause freezes or resumes plotting only; it does not stop ECG acquisition.
 - Stop ends acquisition and preserves buffered data for inspection.
 - Pinch zoom and horizontal pan automatically pause a live plot; they remain
   available in Paused and Stopped states.
@@ -459,8 +468,8 @@ Tests:
 
 Connect chart interaction state:
 
-- Pause/Resume changes ECG transport state (not plot-only)
-- Resume restarts transport and jumps to latest samples
+- Plot/Pause changes plot rendering only
+- Plot restarts plotting and jumps to latest samples
 - Stop freezes acquisition and leaves retained data inspectable
 - gestures affect viewport only and do not change transport state
 - horizontal X-axis pan is bounded by buffer history
@@ -679,12 +688,12 @@ Stages 1-6 are being implemented.
   mode shows an on-screen warning and automatically retries ECG collection.
 - Auto-retry is coordinated by a shared stream restart path for both HR and ECG
   channels, with a minimum 3-second backoff before each retry attempt.
-- The ECG top-bar LIVE/STOPPED indicator is now driven by observed ECG packet
+- The ECG top-bar status text is always **ECG** and is color-coded from observed ECG packet
   arrival timing:
-  - LIVE when ECG packets have arrived within the last 1 second while
+  - green when ECG packets have arrived within the last 1 second while
     acquisition is streaming;
-  - STOPPED when packet arrival is stale beyond 1 second.
-- A red heart icon is shown to the left of LIVE/STOPPED for 500 ms after each
+  - red when packet arrival is stale beyond 1 second.
+- A red heart icon is shown to the left of ECG for 500 ms after each
   received HR packet, then hidden until the next HR packet.
 
 ### Stage 8 UI Integration
@@ -697,7 +706,7 @@ Stages 1-6 are being implemented.
 - The ECG screen has:
   - the large chart;
   - the native H10 HR/BPM overlay;
-  - Pause/Resume, Stop, and Record controls;
+  - Plot/Pause, Stop, and Record controls;
   - recording status text with live `hh:mm:ss` duration updates at 1 Hz while
     recording;
   - portrait controls below the chart;
@@ -715,10 +724,9 @@ Stages 1-6 are being implemented.
   notification routing to the `ecg` route is a release-hardening follow-up
   rather than a dependency of the chart-domain implementation.
 - The notification text distinguishes ECG-only streaming from active recording.
-- The Pause/Resume control now reflects `STOPPED` by switching to the `Resume`
-  visual state; when connected, pressing it from `STOPPED` restarts ECG
-  acquisition.
-- Resuming from `PAUSED` or `STOPPED` resets the live viewport to the newest
+- The Plot/Pause control is labeled **Pause** while plotting and **Plot** while
+  plotting is paused.
+- Pressing Plot from a paused state resets the live viewport to the newest
   retained buffer tail before plotting continues.
 - The ECG Record control now uses a circular record icon.
 - The Home screen ECG card now uses a heart icon.
@@ -761,7 +769,7 @@ instrumented Polar H10. The following checks remain:
 - app-specific external-storage file visibility and binary decoding;
 - background and locked-phone acquisition/recording;
 - portrait/landscape rotation and retained recording state;
-- pause/resume, gesture-to-Pause, Stop, pan, pinch, and viewport bounds;
+- plot/pause, gesture-to-Pause, Stop, pan, pinch, and viewport bounds;
 - 15-minute memory/performance and duplicate-subscription checks;
 - foreground notification behavior and battery/background restrictions.
 

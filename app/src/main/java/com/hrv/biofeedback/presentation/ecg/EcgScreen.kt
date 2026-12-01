@@ -140,8 +140,8 @@ fun EcgScreen(
                     }
                 },
                 actions = {
-                    val statusLabel = if (ecgStreamAlive) "LIVE" else "STOPPED"
-                    val statusColor = if (ecgStreamAlive) Color(0xFF64DB9B) else Color(0xFFB8878D)
+                    val statusLabel = "ECG"
+                    val statusColor = if (ecgStreamAlive) Color(0xFF64DB9B) else Color(0xFFE5394F)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(end = 16.dp)
@@ -324,7 +324,7 @@ private fun PortraitEcgContent(
         ) {
             val pauseButtonShowsResume = !plottingLive
             EcgControl(
-                label = if (pauseButtonShowsResume) "Resume" else "Pause",
+                label = if (pauseButtonShowsResume) "Plot" else "Pause",
                 icon = if (pauseButtonShowsResume)
                     Icons.Filled.PlayArrow else Icons.Filled.Pause,
                 color = Color(0xFF1B3E52),
@@ -393,7 +393,7 @@ private fun LandscapeEcgContent(
         ) {
             val pauseButtonShowsResume = !plottingLive
             EcgControl(
-                label = if (pauseButtonShowsResume) "Resume" else "Pause",
+                label = if (pauseButtonShowsResume) "Plot" else "Pause",
                 icon = if (pauseButtonShowsResume)
                     Icons.Filled.PlayArrow else Icons.Filled.Pause,
                 color = Color(0xFF1B3E52),
