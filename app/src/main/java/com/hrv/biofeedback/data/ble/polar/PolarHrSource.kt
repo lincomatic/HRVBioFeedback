@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
 import java.util.UUID
 import java.util.Locale
 import javax.inject.Inject
@@ -37,6 +38,8 @@ class PolarHrSource @Inject constructor(
 
     companion object {
         private const val TAG = "PolarHrSource"
+        private const val ONLINE_STREAMING_READY_TIMEOUT_MS = 15_000L
+        private const val ONLINE_STREAMING_READY_POLL_INTERVAL_MS = 200L
     }
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -55,6 +58,7 @@ class PolarHrSource @Inject constructor(
     )
 
     private var connectedDeviceId: String? = null
+    private val onlineStreamingReadyDeviceIds = mutableSetOf<String>()
 
     @Suppress("OVERRIDE_DEPRECATION")
     private val api: PolarBleApi by lazy {
@@ -76,6 +80,9 @@ class PolarHrSource @Inject constructor(
                 override fun deviceConnected(polarDeviceInfo: PolarDeviceInfo) {
                     Log.d(TAG, "Device connected: ${polarDeviceInfo.deviceId}")
                     connectedDeviceId = polarDeviceInfo.deviceId
+                    synchronized(onlineStreamingReadyDeviceIds) {
+                        onlineStreamingReadyDeviceIds.remove(polarDeviceInfo.deviceId)
+                    }
                     _connectionState.value = ConnectionState.Connected(
                         deviceId = polarDeviceInfo.deviceId,
                         deviceName = polarDeviceInfo.name
@@ -88,6 +95,9 @@ class PolarHrSource @Inject constructor(
 
                 override fun deviceDisconnected(polarDeviceInfo: PolarDeviceInfo) {
                     connectedDeviceId = null
+                    synchronized(onlineStreamingReadyDeviceIds) {
+                        onlineStreamingReadyDeviceIds.remove(polarDeviceInfo.deviceId)
+                    }
                     _connectionState.value = ConnectionState.Disconnected
                 }
 
@@ -96,6 +106,11 @@ class PolarHrSource @Inject constructor(
                     feature: PolarBleApi.PolarBleSdkFeature
                 ) {
                     Log.d(TAG, "Feature ready: $feature for $identifier")
+                    if (feature == PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_ONLINE_STREAMING) {
+                        synchronized(onlineStreamingReadyDeviceIds) {
+                            onlineStreamingReadyDeviceIds.add(identifier)
+                        }
+                    }
                 }
 
                 override fun disInformationReceived(identifier: String, uuid: UUID, value: String) {
@@ -183,6 +198,9 @@ class PolarHrSource @Inject constructor(
         try {
             _connectionState.value = ConnectionState.Connecting
             connectedDeviceId = deviceId
+            synchronized(onlineStreamingReadyDeviceIds) {
+                onlineStreamingReadyDeviceIds.remove(deviceId)
+            }
             api.connectToDevice(deviceId)
         } catch (e: Exception) {
             Log.e(TAG, "Connect error", e)
@@ -225,6 +243,7 @@ class PolarHrSource @Inject constructor(
 
         return flow {
             try {
+                waitForOnlineStreamingReady(deviceId)
                 val settings = api.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.ECG)
                 api.startEcgStreaming(deviceId, settings.maxSettings()).collect { ecgData ->
                     ecgData.samples.forEach { sample ->
@@ -270,6 +289,13 @@ class PolarHrSource @Inject constructor(
         val message = throwable.message.orEmpty()
         val normalized = message.lowercase(Locale.US)
         if (
+            normalized.contains("feature not ready") ||
+            normalized.contains("online streaming not ready") ||
+            normalized.contains("not ready yet")
+        ) {
+            return "ECG streaming feature not ready yet"
+        }
+        if (
             normalized.contains("busy") ||
             normalized.contains("in use") ||
             normalized.contains("already") ||
@@ -281,6 +307,33 @@ class PolarHrSource @Inject constructor(
             "Unable to start ECG stream: $message"
         } else {
             "Unable to start ECG stream"
+        }
+    }
+
+    private suspend fun waitForOnlineStreamingReady(deviceId: String) {
+        if (isOnlineStreamingReady(deviceId)) return
+
+        val deadline = System.currentTimeMillis() + ONLINE_STREAMING_READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (connectedDeviceId != deviceId) {
+                throw IllegalStateException("Device disconnected while preparing ECG streaming")
+            }
+            if (isOnlineStreamingReady(deviceId)) return
+            delay(ONLINE_STREAMING_READY_POLL_INTERVAL_MS)
+        }
+
+        throw IllegalStateException("ECG online streaming feature not ready")
+    }
+
+    private fun isOnlineStreamingReady(deviceId: String): Boolean {
+        if (api.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_ONLINE_STREAMING)) {
+            synchronized(onlineStreamingReadyDeviceIds) {
+                onlineStreamingReadyDeviceIds.add(deviceId)
+            }
+            return true
+        }
+        synchronized(onlineStreamingReadyDeviceIds) {
+            return onlineStreamingReadyDeviceIds.contains(deviceId)
         }
     }
 
@@ -300,5 +353,6 @@ class PolarHrSource @Inject constructor(
         } else {
             "Unable to start HR stream"
         }
+
     }
 }

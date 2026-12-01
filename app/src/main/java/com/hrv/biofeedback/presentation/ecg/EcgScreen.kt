@@ -120,7 +120,6 @@ fun EcgScreen(
     DisposableEffect(isConnected) {
         if (isConnected) {
             startEcgForegroundService(context)
-            viewModel.start()
         }
         onDispose {
             // Acquisition and recording deliberately remain owned by the singleton
@@ -189,7 +188,6 @@ fun EcgScreen(
                 if (isConnected) {
                     viewportPlanner.reset()
                     startEcgForegroundService(context)
-                    viewModel.start()
                     viewModel.updateViewport(
                         viewportPlanner.liveViewport(
                             snapshot,

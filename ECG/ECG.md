@@ -129,13 +129,16 @@ The attached reference image is inspiration for the presentation:
 
 ## 6. Controls and States
 
-### 6.1 Plot pause/resume
+### 6.1 Transport pause/resume (authoritative)
 
 - Provide a **Pause/Resume** control.
-- Pausing freezes only the plot.
-- ECG acquisition and active recording continue while paused.
-- Samples acquired during a pause remain in the circular buffer.
-- Resuming initially moves the viewport to the latest realtime data.
+- **Pause/Resume controls ECG transport state, not only plot state.**
+- Pausing stops live ECG transport/collection for ECG mode.
+- While paused, no new ECG samples are appended to the in-memory buffer.
+- If recording is active, the recording remains in the current session context,
+  but no new samples are written while transport is paused.
+- Resuming restarts live ECG transport and resumes plotting from the latest
+  newly received data.
 
 ### 6.2 Stop
 
@@ -146,7 +149,7 @@ The attached reference image is inspiration for the presentation:
   - retains the circular buffer for inspection until the ECG session is
     discarded;
   - leaves the latest retained waveform visible.
-- Stop is distinct from pausing and is distinct from stopping recording with
+- Stop is distinct from transport Pause/Resume and is distinct from stopping recording with
   the Record control.
 
 ### 6.3 Record
@@ -164,7 +167,7 @@ The attached reference image is inspiration for the presentation:
   - creates a new timestamped file;
   - again begins with the currently retained buffer contents;
   - does not append to a prior recording.
-- Recording remains active while the plot is paused.
+- Recording behavior follows transport state (no new samples while transport is paused).
 - Recording continues in the background and while the phone is locked.
 
 ## 7. Recording File
@@ -218,10 +221,9 @@ The implicit file format constants are:
 
 Chart gestures are enabled in Live, Paused, and Stopped plot states.
 
-- If a two-finger pinch or a one-finger horizontal drag begins while the plot
-  state is Live, that gesture automatically switches the plot to Paused.
-- Gesturing in Live mode pauses plotting only; ECG acquisition and active
-  recording continue.
+- Gestures do not change ECG transport state.
+- Entering transport Paused is done by the Pause/Resume control, not by chart
+  gestures.
 - While paused or stopped:
   - a two-finger pinch zooms/unzooms the X-axis;
   - a one-finger horizontal drag pans horizontally through retained data.
@@ -265,7 +267,7 @@ Chart gestures are enabled in Live, Paused, and Stopped plot states.
 | State | ECG acquisition | Recording | Plot rendering | Pan/zoom |
 |---|---:|---:|---:|---:|
 | Live | Running | As toggled | Realtime | Disabled |
-| Paused | Running | As toggled | Frozen | Enabled |
+| Paused | Paused | No new samples written | Frozen | Enabled |
 | Stopped | Stopped | Finalized/stopped | Latest retained data | Enabled |
 
 Background and phone-lock behavior is independent of the plot state:
@@ -294,7 +296,7 @@ acquisition and active recording continue, while rendering remains stopped.
   of the plot width is occupied.
 - Stream interruptions produce visible gaps and preserve elapsed-time
   alignment.
-- Pause freezes plotting but not acquisition or recording.
+- Pause/Resume controls transport state (stream on/off), not plot-only state.
 - Stop ends acquisition and preserves buffered data for inspection.
 - Pinch zoom and horizontal pan automatically pause a live plot; they remain
   available in Paused and Stopped states.
@@ -457,11 +459,10 @@ Tests:
 
 Connect chart interaction state:
 
-- Pause/Resume changes plotting only
-- Resume jumps to latest samples
+- Pause/Resume changes ECG transport state (not plot-only)
+- Resume restarts transport and jumps to latest samples
 - Stop freezes acquisition and leaves retained data inspectable
-- the start of a pinch or pan while Live immediately switches plotting to
-  Paused; a gesture while stopped remains stopped
+- gestures affect viewport only and do not change transport state
 - horizontal X-axis pan is bounded by buffer history
 - two-finger pinch changes X-axis scale only
 - preserve viewport/zoom through rotation

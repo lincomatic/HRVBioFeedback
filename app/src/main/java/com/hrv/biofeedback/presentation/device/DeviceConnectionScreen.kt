@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +72,12 @@ fun DeviceConnectionScreen(
             add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
     )
+
+    LaunchedEffect(blePermissions.allPermissionsGranted) {
+        if (blePermissions.allPermissionsGranted) {
+            viewModel.onBluetoothPermissionsGranted()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -163,45 +170,36 @@ fun DeviceConnectionScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Actions
-            when (connectionState) {
-                is ConnectionState.Connected -> {
-                    OutlinedButton(
-                        onClick = { viewModel.disconnect() },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Disconnect")
-                    }
+            if (!blePermissions.allPermissionsGranted) {
+                Button(
+                    onClick = { blePermissions.launchMultiplePermissionRequest() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Grant Bluetooth Permissions")
                 }
-                is ConnectionState.Connecting -> {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Primary)
-                    }
-                }
-                else -> {
-                    if (!blePermissions.allPermissionsGranted) {
-                        Button(
-                            onClick = { blePermissions.launchMultiplePermissionRequest() },
+            } else {
+                when (connectionState) {
+                    is ConnectionState.Connected -> {
+                        OutlinedButton(
+                            onClick = { viewModel.disconnect() },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Grant Bluetooth Permissions")
+                            Text("Disconnect")
                         }
-                    } else {
-                        Button(
-                            onClick = { viewModel.startScan() },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (connectionState is ConnectionState.Scanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Scanning...")
-                            } else {
-                                Text("Scan for Devices")
-                            }
+                    }
+
+                    is ConnectionState.Connecting -> {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Primary)
                         }
+                    }
+
+                    else -> {
+                        Text(
+                            text = "Scanning continuously. Tap a device to connect.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
                     }
                 }
             }

@@ -16,6 +16,7 @@ import com.hrv.biofeedback.presentation.MainActivity
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -33,6 +34,7 @@ class SessionForegroundService : Service() {
 
     private val serviceScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var ecgStateObserverJob: Job? = null
 
     companion object {
         const val CHANNEL_ID = "hrv_session_channel"
@@ -78,6 +80,7 @@ class SessionForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        ecgStateObserverJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -114,7 +117,8 @@ class SessionForegroundService : Service() {
     }
 
     private fun observeEcgState() {
-        serviceScope.launch {
+        ecgStateObserverJob?.cancel()
+        ecgStateObserverJob = serviceScope.launch {
             ecgSessionCoordinator.sessionState.collect { state ->
                 val recording = state.recording is EcgRecordingState.Recording
                 val notification = createEcgNotification(recording)

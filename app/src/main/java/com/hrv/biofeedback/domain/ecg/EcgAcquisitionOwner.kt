@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
+import kotlin.math.min
 
 class EcgAcquisitionOwner(
     private val hrDataSource: HrDataSource,
@@ -42,19 +43,25 @@ class EcgAcquisitionOwner(
     private var ecgRestartJob: Job? = null
     private var isStarted = false
     private var firstEcgSampleInSubscription = true
+    private var hrRestartAttempt = 0
+    private var ecgRestartAttempt = 0
     private var recordingWriter: EcgRecordingFileWriter? =
         recordingDirectory?.let(::EcgRecordingFileWriter)
 
     fun start() {
         if (isStarted) {
-            if (_sessionState.value.acquisition !is EcgAcquisitionState.Streaming) {
-                startConnectionObserver()
-                startAllStreams()
-                _sessionState.value = _sessionState.value.copy(
-                    acquisition = EcgAcquisitionState.Starting,
-                    plot = EcgPlotState.LIVE,
-                    streamWarning = null
-                )
+            when (_sessionState.value.acquisition) {
+                is EcgAcquisitionState.Streaming,
+                is EcgAcquisitionState.Starting -> return
+                else -> {
+                    startConnectionObserver()
+                    startAllStreams()
+                    _sessionState.value = _sessionState.value.copy(
+                        acquisition = EcgAcquisitionState.Starting,
+                        plot = EcgPlotState.LIVE,
+                        streamWarning = null
+                    )
+                }
             }
             return
         }
@@ -82,6 +89,8 @@ class EcgAcquisitionOwner(
         connectionJob = null
         hrRestartJob = null
         ecgRestartJob = null
+        hrRestartAttempt = 0
+        ecgRestartAttempt = 0
         publishSnapshot()
         _sessionState.value = _sessionState.value.copy(
             acquisition = EcgAcquisitionState.Stopped,
@@ -180,6 +189,8 @@ class EcgAcquisitionOwner(
 
     private fun startAllStreams() {
         firstEcgSampleInSubscription = true
+        hrRestartAttempt = 0
+        ecgRestartAttempt = 0
         startStream(StreamChannel.HR)
         startStream(StreamChannel.ECG)
     }
@@ -219,6 +230,7 @@ class EcgAcquisitionOwner(
                 }
                 .collect { sample ->
                     receivedAnyHrSample = true
+                    hrRestartAttempt = 0
                     _sessionState.value = _sessionState.value.copy(
                         heartRateBpm = sample.hr,
                         latestRrIntervalMs = sample.rrsMs.lastOrNull(),
@@ -260,6 +272,7 @@ class EcgAcquisitionOwner(
                     }
                     .collect { sample ->
                         receivedAnyEcgSample = true
+                        ecgRestartAttempt = 0
                         if (firstEcgSampleInSubscription) {
                             buffer.startNewSegment(sample.timestamp)
                             firstEcgSampleInSubscription = false
@@ -323,7 +336,7 @@ class EcgAcquisitionOwner(
         if (existingJob?.isActive == true) return
         val restartJob = ownerScope.launch {
             if (!isActive) return@launch
-            delay(STREAM_RESTART_DELAY_MS)
+            delay(restartDelayMs(channel, message))
             if (!isStarted) return@launch
             if (channel == StreamChannel.ECG) {
                 firstEcgSampleInSubscription = true
@@ -331,9 +344,34 @@ class EcgAcquisitionOwner(
             startStream(channel)
         }
         when (channel) {
-            StreamChannel.HR -> hrRestartJob = restartJob
-            StreamChannel.ECG -> ecgRestartJob = restartJob
+            StreamChannel.HR -> {
+                hrRestartAttempt += 1
+                hrRestartJob = restartJob
+            }
+            StreamChannel.ECG -> {
+                ecgRestartAttempt += 1
+                ecgRestartJob = restartJob
+            }
         }
+    }
+
+    private fun restartDelayMs(channel: StreamChannel, message: String): Long {
+        val readinessWarning = isFeatureReadinessWarning(message)
+        if (!readinessWarning) return STREAM_RESTART_DELAY_MS
+
+        val attempt = when (channel) {
+            StreamChannel.HR -> hrRestartAttempt + 1
+            StreamChannel.ECG -> ecgRestartAttempt + 1
+        }
+        val steppedDelay = STREAM_RESTART_DELAY_MS * attempt
+        return min(steppedDelay, STREAM_RESTART_MAX_DELAY_MS)
+    }
+
+    private fun isFeatureReadinessWarning(message: String): Boolean {
+        val normalized = message.lowercase()
+        return normalized.contains("feature not ready") ||
+            normalized.contains("online streaming feature not ready") ||
+            normalized.contains("streaming feature not ready")
     }
 
     private fun clearWarningPrefix(current: String?, prefix: String): String? {
@@ -364,6 +402,7 @@ class EcgAcquisitionOwner(
         private const val HR_STALL_TIMEOUT_SECONDS = 5L
         private const val ECG_STALL_TIMEOUT_SECONDS = 5L
         private const val STREAM_RESTART_DELAY_MS = 3_000L
+        private const val STREAM_RESTART_MAX_DELAY_MS = 30_000L
     }
 
     private enum class StreamChannel {
