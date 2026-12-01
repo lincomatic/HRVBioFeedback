@@ -563,6 +563,56 @@ Performance validation:
 - Stage 9 must use a real Polar H10; fake streams can validate protocol logic
   but cannot validate sustained BLE behavior.
 
+## 16. BLE Disconnect and Automatic Recovery
+
+ECG acquisition distinguishes a temporary data-stream stall from a BLE
+connection loss:
+
+1. **Stream stalls**
+   - A 5-second ECG or HR packet stall restarts only the stalled stream.
+   - The BLE connection remains active.
+
+2. **Desired-device tracking**
+   - The H10 device ID is retained as the desired ECG device.
+   - The desired ID is cleared only by an explicit user Disconnect.
+
+3. **Stop button**
+   - Stop cancels ECG/HR collection and stream/restart jobs.
+   - Stop does not disconnect the H10 or clear the desired device.
+   - The H10 remains connected and ready; app collection stays stopped.
+
+4. **Actual BLE disconnect**
+   - The ECG owner enters a reconnecting/acquisition-starting state instead of
+     terminal error.
+   - Active recording remains available and is finalized normally on an explicit
+     Stop or app shutdown, not solely because BLE disconnected.
+   - Buffer data before the disconnect remains retained.
+
+5. **Serialized recovery**
+   - Only one reconnection job and one ECG/HR collector per channel may run.
+   - Pending stream-start/restart work is canceled before recovery restarts.
+
+6. **Reconnect states**
+   - UI state distinguishes reconnecting/starting from stopped and streaming.
+   - Recovery warnings do not become permanent manual-reconnect requirements.
+
+7. **Polar online-streaming readiness**
+   - `FEATURE_POLAR_ONLINE_STREAMING` is the Polar SDK feature readiness state
+     for live ECG/ACC-style data streams.
+   - After reconnecting, the implementation waits for this feature to become
+     ready for the exact H10 device ID.
+   - Readiness is checked with `isFeatureReady(...)` and/or the SDK
+     `bleSdkFeatureReady(...)` callback, with a bounded timeout.
+   - ECG and HR collection start once readiness is confirmed.
+   - Reconnection/recovery does not calculate metrics or change the 130 Hz ECG
+     acquisition contract.
+
+8. **Unsupported/Bluetooth-off states**
+   - Bluetooth-off and unsupported-device states stop automatic reconnect
+     retries and surface a clear warning.
+   - A recovered Bluetooth state or a new explicit ECG start resumes retries
+     for the retained desired device.
+
 ## 16. Implementation Deviation Log
 
 This section records choices that differ from or refine the original plan while

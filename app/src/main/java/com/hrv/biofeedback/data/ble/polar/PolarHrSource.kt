@@ -26,6 +26,11 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.Locale
 import javax.inject.Inject
@@ -40,6 +45,7 @@ class PolarHrSource @Inject constructor(
         private const val TAG = "PolarHrSource"
         private const val ONLINE_STREAMING_READY_TIMEOUT_MS = 15_000L
         private const val ONLINE_STREAMING_READY_POLL_INTERVAL_MS = 200L
+        private const val RECONNECT_MAX_DELAY_MS = 30_000L
     }
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -58,6 +64,11 @@ class PolarHrSource @Inject constructor(
     )
 
     private var connectedDeviceId: String? = null
+    private var desiredDeviceId: String? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    private var reconnectionEnabled = true
+    private val reconnectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val onlineStreamingReadyDeviceIds = mutableSetOf<String>()
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -69,17 +80,27 @@ class PolarHrSource @Inject constructor(
                 PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_ONLINE_STREAMING
             )
         ).also { polarApi ->
+            polarApi.setAutomaticReconnection(true)
             polarApi.setApiCallback(object : PolarBleApiCallbackProvider {
                 override fun blePowerStateChanged(powered: Boolean) {
                     Log.d(TAG, "BLE power: $powered")
                     if (!powered) {
                         _connectionState.value = ConnectionState.Error("Bluetooth is turned off")
+                        reconnectionEnabled = false
+                        cancelReconnect()
+                    } else {
+                        reconnectionEnabled = true
+                        desiredDeviceId?.let { scheduleReconnect(it) }
                     }
                 }
 
                 override fun deviceConnected(polarDeviceInfo: PolarDeviceInfo) {
                     Log.d(TAG, "Device connected: ${polarDeviceInfo.deviceId}")
                     connectedDeviceId = polarDeviceInfo.deviceId
+                    desiredDeviceId = polarDeviceInfo.deviceId
+                    reconnectAttempt = 0
+                    reconnectJob?.cancel()
+                    reconnectJob = null
                     synchronized(onlineStreamingReadyDeviceIds) {
                         onlineStreamingReadyDeviceIds.remove(polarDeviceInfo.deviceId)
                     }
@@ -99,6 +120,9 @@ class PolarHrSource @Inject constructor(
                         onlineStreamingReadyDeviceIds.remove(polarDeviceInfo.deviceId)
                     }
                     _connectionState.value = ConnectionState.Disconnected
+                    if (reconnectionEnabled) {
+                        desiredDeviceId?.let { scheduleReconnect(it) }
+                    }
                 }
 
                 override fun bleSdkFeatureReady(
@@ -198,6 +222,11 @@ class PolarHrSource @Inject constructor(
         try {
             _connectionState.value = ConnectionState.Connecting
             connectedDeviceId = deviceId
+            desiredDeviceId = deviceId
+            reconnectionEnabled = true
+            reconnectAttempt = 0
+            reconnectJob?.cancel()
+            reconnectJob = null
             synchronized(onlineStreamingReadyDeviceIds) {
                 onlineStreamingReadyDeviceIds.remove(deviceId)
             }
@@ -209,6 +238,9 @@ class PolarHrSource @Inject constructor(
     }
 
     override suspend fun disconnect() {
+        desiredDeviceId = null
+        reconnectionEnabled = false
+        cancelReconnect()
         connectedDeviceId?.let { deviceId ->
             try {
                 api.disconnectFromDevice(deviceId)
@@ -218,6 +250,49 @@ class PolarHrSource @Inject constructor(
         }
         connectedDeviceId = null
         _connectionState.value = ConnectionState.Disconnected
+    }
+
+    override fun stopReconnection() {
+        reconnectionEnabled = false
+        cancelReconnect()
+    }
+
+    override fun resumeReconnection() {
+        reconnectionEnabled = true
+        desiredDeviceId?.let { deviceId ->
+            if (connectedDeviceId != deviceId) {
+                scheduleReconnect(deviceId)
+            }
+        }
+    }
+
+    private fun scheduleReconnect(deviceId: String) {
+        if (!reconnectionEnabled) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = reconnectScope.launch {
+            reconnectAttempt += 1
+            val delayMs = minOf(
+                3_000L * reconnectAttempt,
+                RECONNECT_MAX_DELAY_MS
+            )
+            delay(delayMs)
+            if (desiredDeviceId != deviceId) return@launch
+            if (connectedDeviceId == deviceId) return@launch
+            try {
+                _connectionState.value = ConnectionState.Connecting
+                api.connectToDevice(deviceId)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Reconnect failed for $deviceId", t)
+                reconnectJob = null
+                scheduleReconnect(deviceId)
+            }
+        }
+    }
+
+    private fun cancelReconnect() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        reconnectAttempt = 0
     }
 
     override fun streamHr(): Flow<HrSample> {

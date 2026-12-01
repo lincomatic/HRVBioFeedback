@@ -1,0 +1,17 @@
+•
+Stream stalls retry only the affected stream.
+•
+BLE disconnects enter reconnecting state without terminal acquisition failure.
+•
+Stop cancels collection but does not disconnect or clear the H10.
+•
+Reconnection is serialized and limited by backoff.
+20261201-11:18
+•
+Reconnection waits for Polar online-streaming readiness before restarting collection.
+•
+Stream restart boundaries create new ECG segments/discontinuities.
+•
+Manual Disconnect explicitly disables automatic reconnection.
+•
+Bluetooth-off pauses retries and Bluetooth-on resumes them for a retained desired device.

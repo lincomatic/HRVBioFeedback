@@ -45,10 +45,12 @@ class EcgAcquisitionOwner(
     private var firstEcgSampleInSubscription = true
     private var hrRestartAttempt = 0
     private var ecgRestartAttempt = 0
+    private var streamRestartNeededAfterReconnect = false
     private var recordingWriter: EcgRecordingFileWriter? =
         recordingDirectory?.let(::EcgRecordingFileWriter)
 
     fun start() {
+        hrDataSource.resumeReconnection()
         if (isStarted) {
             when (_sessionState.value.acquisition) {
                 is EcgAcquisitionState.Streaming,
@@ -78,6 +80,7 @@ class EcgAcquisitionOwner(
 
     fun stop() {
         stopRecording()
+        hrDataSource.stopReconnection()
         isStarted = false
         ecgJob?.cancel()
         hrJob?.cancel()
@@ -91,6 +94,7 @@ class EcgAcquisitionOwner(
         ecgRestartJob = null
         hrRestartAttempt = 0
         ecgRestartAttempt = 0
+        streamRestartNeededAfterReconnect = false
         publishSnapshot()
         _sessionState.value = _sessionState.value.copy(
             acquisition = EcgAcquisitionState.Stopped,
@@ -175,10 +179,37 @@ class EcgAcquisitionOwner(
         connectionJob = ownerScope.launch {
             hrDataSource.connectionState.collect { connection ->
                 when (connection) {
-                    is ConnectionState.Error -> setAcquisitionError(connection.message)
+                    is ConnectionState.Error -> {
+                        if (isStarted) {
+                            ecgJob?.cancel()
+                            hrJob?.cancel()
+                            streamRestartNeededAfterReconnect = true
+                            _sessionState.value = _sessionState.value.copy(
+                                acquisition = EcgAcquisitionState.Starting,
+                                streamWarning = connection.message
+                            )
+                        }
+                    }
+                    is ConnectionState.Connected -> {
+                        if (isStarted && streamRestartNeededAfterReconnect) {
+                            streamRestartNeededAfterReconnect = false
+                            ecgJob?.cancel()
+                            hrJob?.cancel()
+                            firstEcgSampleInSubscription = true
+                            startAllStreams()
+                        }
+                    }
                     ConnectionState.Disconnected -> {
-                        if (_sessionState.value.acquisition is EcgAcquisitionState.Streaming) {
-                            setAcquisitionError("Polar H10 disconnected")
+                        if (isStarted) {
+                            ecgJob?.cancel()
+                            hrJob?.cancel()
+                            ecgJob = null
+                            hrJob = null
+                            streamRestartNeededAfterReconnect = true
+                            _sessionState.value = _sessionState.value.copy(
+                                acquisition = EcgAcquisitionState.Starting,
+                                streamWarning = "Polar H10 disconnected — reconnecting"
+                            )
                         }
                     }
                     else -> Unit
@@ -311,9 +342,8 @@ class EcgAcquisitionOwner(
                     }
             } catch (throwable: Throwable) {
                 if (throwable is CancellationException) return@launch
-                setAcquisitionError(
-                    throwable.message ?: "Unable to start ECG stream"
-                )
+                val message = throwable.message ?: "Unable to start ECG stream"
+                scheduleStreamRestart(StreamChannel.ECG, message)
             }
         }
     }

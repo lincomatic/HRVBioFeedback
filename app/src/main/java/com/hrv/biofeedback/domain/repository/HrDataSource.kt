@@ -16,6 +16,8 @@ interface HrDataSource {
     suspend fun stopScan()
     suspend fun connect(deviceId: String)
     suspend fun disconnect()
+    fun stopReconnection()
+    fun resumeReconnection()
     fun streamHr(): Flow<HrSample>
 
     /**
