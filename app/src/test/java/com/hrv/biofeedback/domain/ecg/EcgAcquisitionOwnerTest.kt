@@ -6,11 +6,14 @@ import com.hrv.biofeedback.domain.model.ConnectionState
 import com.hrv.biofeedback.domain.model.EcgSample
 import com.hrv.biofeedback.domain.model.HrSample
 import com.hrv.biofeedback.domain.repository.HrDataSource
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -56,6 +59,25 @@ class EcgAcquisitionOwnerTest {
         advanceUntilIdle()
 
         assertEquals(1, dataSource.ecgSubscriptionCount)
+        owner.close()
+    }
+
+    @Test
+    fun `start retries acquisition when owner is started but not streaming`() = runTest {
+        val dataSource = FakeHrDataSource(
+            ecgSamples = listOf(EcgSample(1_000_000_000, 100))
+        )
+        val owner = EcgAcquisitionOwner(dataSource, this)
+
+        owner.start()
+        advanceUntilIdle()
+        owner.stop()
+
+        owner.start()
+        advanceUntilIdle()
+
+        assertEquals(2, dataSource.ecgSubscriptionCount)
+        assertTrue(owner.sessionState.value.acquisition is EcgAcquisitionState.Streaming)
         owner.close()
     }
 
@@ -113,6 +135,85 @@ class EcgAcquisitionOwnerTest {
         owner.pausePlotFromGesture()
         assertEquals(EcgPlotState.STOPPED, owner.sessionState.value.plot)
         owner.close()
+    }
+
+    @Test
+    fun `acquisition error forces stopped plot and allows restart`() = runTest {
+        val dataSource = FakeHrDataSource(
+            ecgSamples = listOf(EcgSample(1_000_000_000, 100))
+        )
+        val owner = EcgAcquisitionOwner(dataSource, this)
+
+        owner.start()
+        advanceUntilIdle()
+        dataSource.connectionState.value = ConnectionState.Error("test error")
+        advanceUntilIdle()
+
+        assertTrue(owner.sessionState.value.acquisition is EcgAcquisitionState.Error)
+        assertEquals(EcgPlotState.STOPPED, owner.sessionState.value.plot)
+
+        dataSource.connectionState.value = ConnectionState.Connected("polar", "Polar H10")
+        owner.start()
+        advanceUntilIdle()
+
+        assertEquals(2, dataSource.ecgSubscriptionCount)
+        owner.close()
+    }
+
+    @Test
+    fun `ecg timeout schedules restart when no ecg packets arrive`() = runTest {
+        val dataSource = FakeHrDataSource(
+            ecgSamples = emptyList(),
+            hrSamples = listOf(HrSample(hr = 70, rrsMs = listOf(857))),
+            ecgFlow = flow { awaitCancellation() }
+        )
+        val owner = EcgAcquisitionOwner(dataSource, this)
+
+        try {
+            owner.start()
+            advanceTimeBy(5_100)
+            advanceUntilIdle()
+
+            val acquisition = owner.sessionState.value.acquisition
+            assertTrue(acquisition is EcgAcquisitionState.Starting)
+            assertEquals(
+                "ECG stream unavailable (no ECG packets received within 5 seconds)",
+                owner.sessionState.value.streamWarning
+            )
+            advanceTimeBy(3_100)
+            advanceUntilIdle()
+            assertTrue(dataSource.ecgSubscriptionCount >= 2)
+        } finally {
+            owner.close()
+        }
+    }
+
+    @Test
+    fun `hr timeout retries without stopping ecg streaming`() = runTest {
+        val dataSource = FakeHrDataSource(
+            ecgSamples = listOf(EcgSample(1_000_000_000, 100)),
+            hrFlow = flow { awaitCancellation() }
+        )
+        val owner = EcgAcquisitionOwner(dataSource, this)
+
+        try {
+            owner.start()
+            advanceUntilIdle()
+            advanceTimeBy(5_100)
+            advanceUntilIdle()
+
+            assertTrue(owner.sessionState.value.acquisition is EcgAcquisitionState.Streaming)
+            assertEquals(
+                "HR stream unavailable (no HR packets received within 5 seconds)",
+                owner.sessionState.value.streamWarning
+            )
+
+            advanceTimeBy(3_100)
+            advanceUntilIdle()
+            assertTrue(dataSource.hrSubscriptionCount >= 2)
+        } finally {
+            owner.close()
+        }
     }
 
     @Test
@@ -179,22 +280,28 @@ class EcgAcquisitionOwnerTest {
 
     private class FakeHrDataSource(
         private val ecgSamples: List<EcgSample>,
-        private val hrSamples: List<HrSample> = emptyList()
+        private val hrSamples: List<HrSample> = emptyList(),
+        private val hrFlow: Flow<HrSample>? = null,
+        private val ecgFlow: Flow<EcgSample>? = null
     ) : HrDataSource {
         override val connectionState = MutableStateFlow<ConnectionState>(
             ConnectionState.Connected("polar", "Polar H10")
         )
         override val batteryLevel = MutableStateFlow(100)
         var ecgSubscriptionCount = 0
+        var hrSubscriptionCount = 0
 
         override fun scanForDevices(): Flow<BleDevice> = flowOf()
         override suspend fun stopScan() = Unit
         override suspend fun connect(deviceId: String) = Unit
         override suspend fun disconnect() = Unit
-        override fun streamHr(): Flow<HrSample> = flowOf(*hrSamples.toTypedArray())
+        override fun streamHr(): Flow<HrSample> {
+            hrSubscriptionCount++
+            return hrFlow ?: flowOf(*hrSamples.toTypedArray())
+        }
         override fun streamEcg(): Flow<EcgSample> {
             ecgSubscriptionCount++
-            return flowOf(*ecgSamples.toTypedArray())
+            return ecgFlow ?: flowOf(*ecgSamples.toTypedArray())
         }
         override fun streamAcc(): Flow<AccSample> = flowOf()
     }

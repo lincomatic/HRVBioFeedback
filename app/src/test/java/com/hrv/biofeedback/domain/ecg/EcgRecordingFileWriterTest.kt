@@ -38,7 +38,7 @@ class EcgRecordingFileWriterTest {
         assertEquals(1_000_000_000, result.firstSampleTimestampNanos)
         assertEquals(3, result.writtenSampleCount)
 
-        val bytes = Files.readAllBytes(result.file.toPath())
+        val bytes = Files.readAllBytes(requireNotNull(result.file).toPath())
         assertEquals(8 + 3 * 3, bytes.size)
         assertEquals(
             EcgTimeIndex.polarTimestampNanosToUnixMillis(1_000_000_000),
@@ -71,7 +71,7 @@ class EcgRecordingFileWriterTest {
         )
 
         val result = writer.start(snapshot, 1_735_689_123_456)
-        val bytes = Files.readAllBytes(result.file.toPath())
+        val bytes = Files.readAllBytes(requireNotNull(result.file).toPath())
 
         assertEquals(100, Ecg24Bit.decodeLittleEndian(bytes, 8))
         assertEquals(200, Ecg24Bit.decodeLittleEndian(bytes, 11))
@@ -98,7 +98,7 @@ class EcgRecordingFileWriterTest {
         writer.start(snapshot, 1_735_689_123_456)
         writer.appendLive(EcgBufferSample(12, 1_015_384_616, 300))
         val stopped = writer.stop()
-        val bytes = Files.readAllBytes(stopped.file.toPath())
+        val bytes = Files.readAllBytes(requireNotNull(stopped.file).toPath())
 
         assertEquals(100, Ecg24Bit.decodeLittleEndian(bytes, 8))
         assertEquals(200, Ecg24Bit.decodeLittleEndian(bytes, 11))
@@ -118,7 +118,7 @@ class EcgRecordingFileWriterTest {
         writer.start(snapshot, 1_735_689_123_456)
         writer.appendLive(EcgBufferSample(12, 1_038_461_538, 300))
         val stopped = writer.stop()
-        val bytes = Files.readAllBytes(stopped.file.toPath())
+        val bytes = Files.readAllBytes(requireNotNull(stopped.file).toPath())
 
         assertEquals(100, Ecg24Bit.decodeLittleEndian(bytes, 8))
         assertEquals(0, Ecg24Bit.decodeLittleEndian(bytes, 11))
@@ -141,6 +141,29 @@ class EcgRecordingFileWriterTest {
         assertThrows(IllegalStateException::class.java) {
             writer.stop()
         }
+    }
+
+    @Test
+    fun `filename collisions increment with numeric suffix`() {
+        val directory = temporaryFolder.newFolder("ecg_data")
+        val writer = EcgRecordingFileWriter(directory)
+        val snapshot = snapshot(
+            listOf(EcgBufferSample(10, 1_000_000_000, 100))
+        )
+        val recordStartMillis = 1_735_689_123_456
+
+        val first = writer.start(snapshot, recordStartMillis)
+        writer.stop()
+
+        val second = writer.start(snapshot, recordStartMillis)
+        writer.stop()
+
+        val third = writer.start(snapshot, recordStartMillis)
+        writer.stop()
+
+        assertTrue(first.fileName.endsWith(".bin"))
+        assertEquals("${first.fileName.removeSuffix(".bin")} (2).bin", second.fileName)
+        assertEquals("${first.fileName.removeSuffix(".bin")} (3).bin", third.fileName)
     }
 
     private fun snapshot(

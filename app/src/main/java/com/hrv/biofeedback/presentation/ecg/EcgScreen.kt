@@ -1,8 +1,14 @@
 package com.hrv.biofeedback.presentation.ecg
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -33,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +57,7 @@ import com.hrv.biofeedback.domain.ecg.EcgRecordingState
 import com.hrv.biofeedback.domain.ecg.EcgViewportPlanner
 import com.hrv.biofeedback.domain.model.ConnectionState
 import com.hrv.biofeedback.presentation.common.EcgChart
+import kotlinx.coroutines.delay
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,26 +76,44 @@ fun EcgScreen(
     val isLandscape =
         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isConnected = connectionState is ConnectionState.Connected
+    val acquisitionStreaming = sessionState.acquisition is EcgAcquisitionState.Streaming
+    val plottingLive = acquisitionStreaming && sessionState.plot != EcgPlotState.PAUSED
+    val nowEpochMillis by rememberTickingEpochMillis()
+    val hrPulseVisible =
+        sessionState.lastHrPacketEpochMillis?.let { nowEpochMillis - it <= HR_PULSE_VISIBLE_MS } == true
+    val ecgStreamAlive =
+        acquisitionStreaming &&
+            (sessionState.lastEcgPacketEpochMillis?.let {
+                nowEpochMillis - it <= ECG_LIVE_TIMEOUT_MS
+            } == true)
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.toggleRecording()
+        }
+    }
 
     LaunchedEffect(isLandscape) {
         viewportPlanner.setOrientation(isLandscape)
     }
 
-    LaunchedEffect(sessionState.plot, snapshot) {
-        when (sessionState.plot) {
-            EcgPlotState.LIVE ->
-                viewModel.updateViewport(
-                    viewportPlanner.liveViewport(
-                        snapshot,
-                        sessionState.heartRateBpm,
-                        sessionState.latestRrIntervalMs
-                    )
+    LaunchedEffect(sessionState.plot, sessionState.acquisition, snapshot) {
+        if (plottingLive) {
+            if (sessionState.plot == EcgPlotState.STOPPED) {
+                viewModel.resumePlot()
+            }
+            viewModel.updateViewport(
+                viewportPlanner.liveViewport(
+                    snapshot,
+                    sessionState.heartRateBpm,
+                    sessionState.latestRrIntervalMs
                 )
-            EcgPlotState.PAUSED,
-            EcgPlotState.STOPPED ->
-                viewModel.updateViewport(
-                    viewportPlanner.beginInspection(snapshot)
-                )
+            )
+        } else {
+            viewModel.updateViewport(
+                viewportPlanner.beginInspection(snapshot)
+            )
         }
     }
 
@@ -114,28 +141,55 @@ fun EcgScreen(
                     }
                 },
                 actions = {
-                    val (statusLabel, statusColor) = when {
-                        !isConnected -> "DISCONNECTED" to Color(0xFFB8878D)
-                        sessionState.acquisition is EcgAcquisitionState.Streaming ->
-                            "LIVE" to Color(0xFF64DB9B)
-                        else -> "STOPPED" to Color(0xFFB8878D)
+                    val statusLabel = if (ecgStreamAlive) "LIVE" else "STOPPED"
+                    val statusColor = if (ecgStreamAlive) Color(0xFF64DB9B) else Color(0xFFB8878D)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 16.dp)
+                    ) {
+                        if (hrPulseVisible) {
+                            Icon(
+                                imageVector = Icons.Filled.Favorite,
+                                contentDescription = "HR pulse",
+                                tint = Color(0xFFE5394F),
+                                modifier = Modifier.width(13.2.dp).height(13.2.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = statusLabel,
+                            color = statusColor,
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
-                    Text(
-                        text = statusLabel,
-                        color = statusColor,
-                        modifier = Modifier.padding(end = 16.dp),
-                        style = MaterialTheme.typography.labelLarge
-                    )
                 }
             )
         }
     ) { padding ->
+        val onRecordAction = {
+            val needsLegacyStoragePermission =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    sessionState.recording !is EcgRecordingState.Recording
+            if (!needsLegacyStoragePermission) {
+                viewModel.toggleRecording()
+            } else {
+                val hasStoragePermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasStoragePermission) {
+                    viewModel.toggleRecording()
+                } else {
+                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            }
+        }
         val onPauseResumeAction = {
-            when (sessionState.plot) {
-                EcgPlotState.LIVE -> viewModel.togglePlot()
-                EcgPlotState.PAUSED -> {
+            if (!acquisitionStreaming) {
+                if (isConnected) {
                     viewportPlanner.reset()
-                    viewModel.togglePlot()
+                    startEcgForegroundService(context)
+                    viewModel.start()
                     viewModel.updateViewport(
                         viewportPlanner.liveViewport(
                             snapshot,
@@ -144,19 +198,19 @@ fun EcgScreen(
                         )
                     )
                 }
-                EcgPlotState.STOPPED -> {
-                    if (isConnected) {
-                        viewportPlanner.reset()
-                        startEcgForegroundService(context)
-                        viewModel.start()
-                        viewModel.updateViewport(
-                            viewportPlanner.liveViewport(
-                                snapshot,
-                                sessionState.heartRateBpm,
-                                sessionState.latestRrIntervalMs
-                            )
+            } else {
+                if (sessionState.plot == EcgPlotState.PAUSED) {
+                    viewportPlanner.reset()
+                    viewModel.resumePlot()
+                    viewModel.updateViewport(
+                        viewportPlanner.liveViewport(
+                            snapshot,
+                            sessionState.heartRateBpm,
+                            sessionState.latestRrIntervalMs
                         )
-                    }
+                    )
+                } else {
+                    viewModel.pausePlot()
                 }
             }
         }
@@ -174,7 +228,7 @@ fun EcgScreen(
                     viewModel.stop()
                     stopEcgForegroundService(context)
                 },
-                onRecord = viewModel::toggleRecording,
+                onRecord = onRecordAction,
                 onGestureStart = viewModel::pauseFromGesture,
                 onPan = { pixels ->
                     val density = 1f
@@ -191,6 +245,7 @@ fun EcgScreen(
                     )
                 },
                 isConnected = isConnected,
+                plottingLive = plottingLive,
                 onConnectSensor = onNavigateToDevice
             )
         } else {
@@ -206,7 +261,7 @@ fun EcgScreen(
                     viewModel.stop()
                     stopEcgForegroundService(context)
                 },
-                onRecord = viewModel::toggleRecording,
+                onRecord = onRecordAction,
                 onGestureStart = viewModel::pauseFromGesture,
                 onPan = { pixels ->
                     val viewportDuration = plotViewport.durationNanos
@@ -221,6 +276,7 @@ fun EcgScreen(
                     )
                 },
                 isConnected = isConnected,
+                plottingLive = plottingLive,
                 onConnectSensor = onNavigateToDevice
             )
         }
@@ -240,6 +296,7 @@ private fun PortraitEcgContent(
     onPan: (Float) -> Unit,
     onPinch: (Float, Float) -> Unit,
     isConnected: Boolean,
+    plottingLive: Boolean,
     onConnectSensor: () -> Unit
 ) {
     Column(
@@ -251,7 +308,7 @@ private fun PortraitEcgContent(
             snapshot = snapshot,
             viewport = viewport,
             heartRateBpm = sessionState.heartRateBpm,
-            isLive = sessionState.plot == EcgPlotState.LIVE,
+            isLive = plottingLive,
             onGestureStart = onGestureStart,
             onHorizontalPan = onPan,
             onPinch = onPinch,
@@ -267,9 +324,7 @@ private fun PortraitEcgContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val pauseButtonShowsResume =
-                sessionState.plot == EcgPlotState.PAUSED ||
-                    sessionState.plot == EcgPlotState.STOPPED
+            val pauseButtonShowsResume = !plottingLive
             EcgControl(
                 label = if (pauseButtonShowsResume) "Resume" else "Pause",
                 icon = if (pauseButtonShowsResume)
@@ -292,6 +347,11 @@ private fun PortraitEcgContent(
                     "Stop Rec" else "Record",
                 icon = Icons.Filled.FiberManualRecord,
                 color = Color(0xFF183F34),
+                iconTint = if (sessionState.recording is EcgRecordingState.Recording) {
+                    Color(0xFF64DB9B)
+                } else {
+                    Color(0xFFE5394F)
+                },
                 modifier = Modifier.weight(1f),
                 onClick = onRecord,
                 enabled = isConnected &&
@@ -321,6 +381,7 @@ private fun LandscapeEcgContent(
     onPan: (Float) -> Unit,
     onPinch: (Float, Float) -> Unit,
     isConnected: Boolean,
+    plottingLive: Boolean,
     onConnectSensor: () -> Unit
 ) {
     Row(
@@ -332,9 +393,7 @@ private fun LandscapeEcgContent(
             modifier = Modifier.width(180.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val pauseButtonShowsResume =
-                sessionState.plot == EcgPlotState.PAUSED ||
-                    sessionState.plot == EcgPlotState.STOPPED
+            val pauseButtonShowsResume = !plottingLive
             EcgControl(
                 label = if (pauseButtonShowsResume) "Resume" else "Pause",
                 icon = if (pauseButtonShowsResume)
@@ -357,6 +416,11 @@ private fun LandscapeEcgContent(
                     "Stop Rec" else "Record",
                 icon = Icons.Filled.FiberManualRecord,
                 color = Color(0xFF183F34),
+                iconTint = if (sessionState.recording is EcgRecordingState.Recording) {
+                    Color(0xFF64DB9B)
+                } else {
+                    Color(0xFFE5394F)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onRecord,
                 enabled = isConnected &&
@@ -374,7 +438,7 @@ private fun LandscapeEcgContent(
             snapshot = snapshot,
             viewport = viewport,
             heartRateBpm = sessionState.heartRateBpm,
-            isLive = sessionState.plot == EcgPlotState.LIVE,
+            isLive = plottingLive,
             onGestureStart = onGestureStart,
             onHorizontalPan = onPan,
             onPinch = onPinch,
@@ -391,6 +455,7 @@ private fun EcgControl(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
+    iconTint: Color = Color.White,
     modifier: Modifier,
     onClick: () -> Unit,
     enabled: Boolean = true
@@ -406,7 +471,7 @@ private fun EcgControl(
             disabledContentColor = Color.White.copy(alpha = 0.75f)
         )
     ) {
-        Icon(icon, contentDescription = label)
+        Icon(icon, contentDescription = label, tint = iconTint)
         Spacer(modifier = Modifier.width(8.dp))
         Text(label)
     }
@@ -414,7 +479,11 @@ private fun EcgControl(
 
 @Composable
 private fun EcgInfoText(sessionState: com.hrv.biofeedback.domain.ecg.EcgSessionState) {
-    val recording = sessionState.recording is EcgRecordingState.Recording
+    val recordingState = sessionState.recording as? EcgRecordingState.Recording
+    val recordingElapsedSeconds = recordingState?.let {
+        recordingElapsedSeconds(it.startedAtEpochMillis)
+    }
+    val recording = recordingState != null
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = "130 samples/sec",
@@ -422,12 +491,59 @@ private fun EcgInfoText(sessionState: com.hrv.biofeedback.domain.ecg.EcgSessionS
             color = Color(0xFFE8EDF2)
         )
         Text(
-            text = if (recording) "Buffer: 60 seconds • Recording" else "Buffer: 60 seconds",
+            text = if (recording) {
+                "Buffer: 60 seconds • Recording ${formatRecordingDuration(recordingElapsedSeconds ?: 0L)}"
+            } else {
+                "Buffer: 60 seconds"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = if (recording) Color(0xFF64DB9B) else Color(0xFF8F9CA8)
         )
+        val warningText = sessionState.streamWarning
+            ?: (sessionState.acquisition as? EcgAcquisitionState.Error)?.message
+        if (warningText != null) {
+            Text(
+                text = warningText,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFE57373)
+            )
+        }
     }
 }
+
+@Composable
+private fun recordingElapsedSeconds(startedAtEpochMillis: Long): Long {
+    val nowMillis by produceState(
+        initialValue = System.currentTimeMillis(),
+        key1 = startedAtEpochMillis
+    ) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    return ((nowMillis - startedAtEpochMillis).coerceAtLeast(0L)) / 1_000L
+}
+
+private fun formatRecordingDuration(seconds: Long): String {
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    val secs = seconds % 60
+    return String.format("%02d:%02d:%02d", hours, minutes, secs)
+}
+
+@Composable
+private fun rememberTickingEpochMillis(): androidx.compose.runtime.State<Long> {
+    return produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(100L)
+        }
+    }
+}
+
+private const val HR_PULSE_VISIBLE_MS = 500L
+private const val ECG_LIVE_TIMEOUT_MS = 1_000L
 
 private fun startEcgForegroundService(context: Context) {
     val intent = Intent(context, SessionForegroundService::class.java).apply {

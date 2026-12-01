@@ -16,13 +16,17 @@ import com.polar.sdk.api.model.PolarDeviceInfo
 import com.polar.sdk.api.model.PolarHrData
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import java.util.UUID
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,6 +48,11 @@ class PolarHrSource @Inject constructor(
     // Passive HR from callback (always active when connected, doesn't conflict with streaming)
     private val _lastHr = MutableStateFlow(0)
     val lastHr: StateFlow<Int> = _lastHr.asStateFlow()
+    private val hrNotifications = MutableSharedFlow<PolarHrData.PolarHrSample>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 
     private var connectedDeviceId: String? = null
 
@@ -66,6 +75,7 @@ class PolarHrSource @Inject constructor(
 
                 override fun deviceConnected(polarDeviceInfo: PolarDeviceInfo) {
                     Log.d(TAG, "Device connected: ${polarDeviceInfo.deviceId}")
+                    connectedDeviceId = polarDeviceInfo.deviceId
                     _connectionState.value = ConnectionState.Connected(
                         deviceId = polarDeviceInfo.deviceId,
                         deviceName = polarDeviceInfo.name
@@ -107,6 +117,7 @@ class PolarHrSource @Inject constructor(
                 override fun hrNotificationReceived(identifier: String, data: PolarHrData.PolarHrSample) {
                     // Passive HR updates (always active when connected, no streaming needed)
                     _lastHr.value = data.hr
+                    hrNotifications.tryEmit(data)
                 }
 
                 override fun bleSdkFeaturesReadiness(
@@ -192,12 +203,9 @@ class PolarHrSource @Inject constructor(
     }
 
     override fun streamHr(): Flow<HrSample> {
-        val deviceId = connectedDeviceId
-            ?: throw IllegalStateException("No device connected")
-
         return flow {
-            api.startHrStreaming(deviceId).collect { hrData ->
-                hrData.samples.forEach { sample ->
+            hrNotifications.collect { sample ->
+                if (sample.hr > 0) {
                     emit(
                         HrSample(
                             hr = sample.hr,
@@ -216,19 +224,23 @@ class PolarHrSource @Inject constructor(
             ?: throw IllegalStateException("No device connected")
 
         return flow {
-            val settings = api.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.ECG)
-            api.startEcgStreaming(deviceId, settings.maxSettings()).collect { ecgData ->
-                ecgData.samples.forEach { sample ->
-                    // PolarEcgDataSample is sealed; PolarEcgSample subclass has .voltage
-                    if (sample is PolarEcgSample) {
-                        emit(
-                            DomainEcgSample(
-                                timestamp = sample.timeStamp,
-                                voltage = sample.voltage
+            try {
+                val settings = api.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.ECG)
+                api.startEcgStreaming(deviceId, settings.maxSettings()).collect { ecgData ->
+                    ecgData.samples.forEach { sample ->
+                        // PolarEcgDataSample is sealed; PolarEcgSample subclass has .voltage
+                        if (sample is PolarEcgSample) {
+                            emit(
+                                DomainEcgSample(
+                                    timestamp = sample.timeStamp,
+                                    voltage = sample.voltage
+                                )
                             )
-                        )
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                throw IllegalStateException(classifyEcgStreamFailure(t), t)
             }
         }
     }
@@ -251,6 +263,42 @@ class PolarHrSource @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun classifyEcgStreamFailure(throwable: Throwable): String {
+        val message = throwable.message.orEmpty()
+        val normalized = message.lowercase(Locale.US)
+        if (
+            normalized.contains("busy") ||
+            normalized.contains("in use") ||
+            normalized.contains("already") ||
+            normalized.contains("not available")
+        ) {
+            return "ECG stream unavailable (possibly in use by another device/app)"
+        }
+        return if (message.isNotBlank()) {
+            "Unable to start ECG stream: $message"
+        } else {
+            "Unable to start ECG stream"
+        }
+    }
+
+    private fun classifyHrStreamFailure(throwable: Throwable): String {
+        val message = throwable.message.orEmpty()
+        val normalized = message.lowercase(Locale.US)
+        if (
+            normalized.contains("busy") ||
+            normalized.contains("in use") ||
+            normalized.contains("already") ||
+            normalized.contains("not available")
+        ) {
+            return "HR stream unavailable (possibly in use by another device/app)"
+        }
+        return if (message.isNotBlank()) {
+            "Unable to start HR stream: $message"
+        } else {
+            "Unable to start HR stream"
         }
     }
 }

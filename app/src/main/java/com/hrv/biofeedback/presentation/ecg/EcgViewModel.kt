@@ -49,6 +49,10 @@ class EcgViewModel @Inject constructor(
         }
     }
 
+    fun pausePlot() = coordinator.pausePlot()
+
+    fun resumePlot() = coordinator.resumePlot()
+
     fun pauseFromGesture() = coordinator.pausePlotFromGesture()
 
     fun toggleRecording() = coordinator.toggleRecording()

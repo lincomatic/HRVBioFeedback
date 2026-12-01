@@ -18,7 +18,8 @@ sealed interface EcgRecordingState {
     data object Idle : EcgRecordingState
     data class Recording(
         val fileName: String,
-        val firstSampleTimestampNanos: Long
+        val firstSampleTimestampNanos: Long,
+        val startedAtEpochMillis: Long
     ) : EcgRecordingState
 
     data class Error(val message: String) : EcgRecordingState
@@ -29,5 +30,8 @@ data class EcgSessionState(
     val plot: EcgPlotState = EcgPlotState.LIVE,
     val recording: EcgRecordingState = EcgRecordingState.Idle,
     val heartRateBpm: Int? = null,
-    val latestRrIntervalMs: Int? = null
+    val latestRrIntervalMs: Int? = null,
+    val lastHrPacketEpochMillis: Long? = null,
+    val lastEcgPacketEpochMillis: Long? = null,
+    val streamWarning: String? = null
 )

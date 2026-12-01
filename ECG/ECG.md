@@ -588,14 +588,20 @@ Stages 1-6 are being implemented.
 
 ### Recording Location and Filename
 
-- The implementation coordinator resolves the directory from
-  `Context.getExternalFilesDir(null)`, falling back to app-private files storage
-  if external app storage is unavailable.
-- The effective location is therefore
-  `Android/data/com.hrv.biofeedback/files/ecg_data/` on a normal external app
-  storage device.
+- Save-path logic now depends on Android version:
+  - **Android 10+ (API 29+)**: files are created through `MediaStore.Downloads`
+    under relative path `Download/HRVBioFeedback/ecg_data/`, which makes them
+    user-visible in Files.
+  - **Android 8/9 (API 26-28)**: files are written to public Downloads path
+    `Download/HRVBioFeedback/ecg_data/` using direct file APIs.
+  - On Android 8/9, recording start requires `WRITE_EXTERNAL_STORAGE` runtime
+    permission; if not granted, recording is not started until permission is
+    granted.
 - Files use `yyyyMMdd-HHmmss.bin`, where `yyyyMMdd` is the date and `HHmmss`
   is local record-start time.
+- If the base filename already exists, recording now creates
+  `yyyyMMdd-HHmmss (2).bin`, then `(3)`, and so on until an unused filename is
+  found.
 
 ### Recording Writer
 
@@ -653,9 +659,32 @@ Stages 1-6 are being implemented.
 
 - The chart displays the latest H10-native HR notification unchanged.
 - No ECG R-peak detector or calculated heart rate is used.
+- HR for ECG mode is sourced from passive H10 HR notifications (callback path),
+  so ECG mode does not rely on starting a separate active HR stream session.
+- Each HR notification packet (including repeated unchanged BPM values) is
+  propagated to ECG mode, preserving 1 Hz liveness even when BPM is stable.
 - Where the H10 HR packet includes RR intervals, the latest native RR interval
   is retained for heartbeat-sized viewport scrolling. Otherwise, RR timing
   falls back to 60,000 divided by the native HR.
+- HR stream startup failures now surface explicit acquisition errors (including
+  "possibly in use by another device/app" for contention-like failures).
+- If no HR packet is received for more than 5 seconds during collection, ECG
+  mode raises an on-screen warning and retries HR collection without stopping
+  ECG acquisition/plotting.
+- ECG stream startup failures now surface explicit acquisition errors
+  (including "possibly in use by another device/app" for contention-like
+  failures).
+- If no ECG packet is received for more than 5 seconds during collection, ECG
+  mode shows an on-screen warning and automatically retries ECG collection.
+- Auto-retry is coordinated by a shared stream restart path for both HR and ECG
+  channels, with a minimum 3-second backoff before each retry attempt.
+- The ECG top-bar LIVE/STOPPED indicator is now driven by observed ECG packet
+  arrival timing:
+  - LIVE when ECG packets have arrived within the last 1 second while
+    acquisition is streaming;
+  - STOPPED when packet arrival is stale beyond 1 second.
+- A red heart icon is shown to the left of LIVE/STOPPED for 500 ms after each
+  received HR packet, then hidden until the next HR packet.
 
 ### Stage 8 UI Integration
 
@@ -668,6 +697,8 @@ Stages 1-6 are being implemented.
   - the large chart;
   - the native H10 HR/BPM overlay;
   - Pause/Resume, Stop, and Record controls;
+  - recording status text with live `hh:mm:ss` duration updates at 1 Hz while
+    recording;
   - portrait controls below the chart;
   - landscape controls in a left-side rail.
 - A `EcgViewModel` observes the singleton `EcgSessionCoordinator`; it does not
@@ -684,7 +715,20 @@ Stages 1-6 are being implemented.
   rather than a dependency of the chart-domain implementation.
 - The notification text distinguishes ECG-only streaming from active recording.
 - The Pause/Resume control now reflects `STOPPED` by switching to the `Resume`
-  visual state while remaining disabled until acquisition is started again.
+  visual state; when connected, pressing it from `STOPPED` restarts ECG
+  acquisition.
+- Resuming from `PAUSED` or `STOPPED` resets the live viewport to the newest
+  retained buffer tail before plotting continues.
+- The ECG Record control now uses a circular record icon.
+- The Home screen ECG card now uses a heart icon.
+
+### Sensor-Connection CTA Alignment Across Modes
+
+- Connection warnings on screens launched from the Home menu now use explicit
+  "Connect sensor first" buttons that navigate directly to the
+  Device Connection screen.
+- This behavior is now aligned across ECG, Live Metrics, RF Assessment,
+  Guided Training, Advanced Training, and Morning Check entry states.
 
 ## 17. Stage 9 Validation Status
 

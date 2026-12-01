@@ -3,15 +3,22 @@ package com.hrv.biofeedback.domain.ecg
 import com.hrv.biofeedback.domain.model.ConnectionState
 import com.hrv.biofeedback.domain.repository.HrDataSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.timeout
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
 
 class EcgAcquisitionOwner(
     private val hrDataSource: HrDataSource,
@@ -31,22 +38,34 @@ class EcgAcquisitionOwner(
     private var ecgJob: Job? = null
     private var hrJob: Job? = null
     private var connectionJob: Job? = null
+    private var hrRestartJob: Job? = null
+    private var ecgRestartJob: Job? = null
     private var isStarted = false
     private var firstEcgSampleInSubscription = true
     private var recordingWriter: EcgRecordingFileWriter? =
         recordingDirectory?.let(::EcgRecordingFileWriter)
 
     fun start() {
-        if (isStarted) return
+        if (isStarted) {
+            if (_sessionState.value.acquisition !is EcgAcquisitionState.Streaming) {
+                startConnectionObserver()
+                startAllStreams()
+                _sessionState.value = _sessionState.value.copy(
+                    acquisition = EcgAcquisitionState.Starting,
+                    plot = EcgPlotState.LIVE,
+                    streamWarning = null
+                )
+            }
+            return
+        }
         isStarted = true
-        firstEcgSampleInSubscription = true
 
         startConnectionObserver()
-        startHrCollection()
-        startEcgCollection()
+        startAllStreams()
         _sessionState.value = _sessionState.value.copy(
             acquisition = EcgAcquisitionState.Starting,
-            plot = EcgPlotState.LIVE
+            plot = EcgPlotState.LIVE,
+            streamWarning = null
         )
     }
 
@@ -56,13 +75,18 @@ class EcgAcquisitionOwner(
         ecgJob?.cancel()
         hrJob?.cancel()
         connectionJob?.cancel()
+        hrRestartJob?.cancel()
+        ecgRestartJob?.cancel()
         ecgJob = null
         hrJob = null
         connectionJob = null
+        hrRestartJob = null
+        ecgRestartJob = null
         publishSnapshot()
         _sessionState.value = _sessionState.value.copy(
             acquisition = EcgAcquisitionState.Stopped,
-            plot = EcgPlotState.STOPPED
+            plot = EcgPlotState.STOPPED,
+            streamWarning = null
         )
     }
 
@@ -94,7 +118,8 @@ class EcgAcquisitionOwner(
             _sessionState.value = _sessionState.value.copy(
                 recording = EcgRecordingState.Recording(
                     fileName = result.fileName,
-                    firstSampleTimestampNanos = result.firstSampleTimestampNanos
+                    firstSampleTimestampNanos = result.firstSampleTimestampNanos,
+                    startedAtEpochMillis = recordStartMillis
                 )
             )
         } catch (t: Throwable) {
@@ -153,33 +178,88 @@ class EcgAcquisitionOwner(
         }
     }
 
+    private fun startAllStreams() {
+        firstEcgSampleInSubscription = true
+        startStream(StreamChannel.HR)
+        startStream(StreamChannel.ECG)
+    }
+
+    private fun startStream(channel: StreamChannel) {
+        when (channel) {
+            StreamChannel.HR -> startHrCollection()
+            StreamChannel.ECG -> startEcgCollection()
+        }
+    }
+
+    @OptIn(FlowPreview::class)
     private fun startHrCollection() {
         hrJob?.cancel()
         hrJob = ownerScope.launch {
+            var receivedAnyHrSample = false
             hrDataSource.streamHr()
-                .catch {
-                    // Native HR is optional to ECG acquisition. Keep ECG streaming alive.
+                .timeout(HR_STALL_TIMEOUT_SECONDS.seconds)
+                .catch { throwable ->
+                    if (throwable is CancellationException &&
+                        throwable !is TimeoutCancellationException
+                    ) {
+                        throw throwable
+                    }
+                    val message = when (throwable) {
+                        is TimeoutCancellationException -> {
+                            if (receivedAnyHrSample) {
+                                "HR stream stalled for more than 5 seconds"
+                            } else {
+                                "HR stream unavailable (no HR packets received within 5 seconds)"
+                            }
+                        }
+                        else -> throwable.message
+                            ?: "HR stream unavailable"
+                    }
+                    scheduleStreamRestart(StreamChannel.HR, message)
                 }
                 .collect { sample ->
+                    receivedAnyHrSample = true
                     _sessionState.value = _sessionState.value.copy(
                         heartRateBpm = sample.hr,
-                        latestRrIntervalMs = sample.rrsMs.lastOrNull()
+                        latestRrIntervalMs = sample.rrsMs.lastOrNull(),
+                        lastHrPacketEpochMillis = System.currentTimeMillis(),
+                        streamWarning = clearWarningPrefix(
+                            _sessionState.value.streamWarning,
+                            "HR stream"
+                        )
                     )
                 }
         }
     }
 
+    @OptIn(FlowPreview::class)
     private fun startEcgCollection() {
         ecgJob?.cancel()
         ecgJob = ownerScope.launch {
             try {
+                var receivedAnyEcgSample = false
                 hrDataSource.streamEcg()
+                    .timeout(ECG_STALL_TIMEOUT_SECONDS.seconds)
                     .catch { throwable ->
-                        setAcquisitionError(
-                            throwable.message ?: "ECG stream stopped unexpectedly"
-                        )
+                        if (throwable is CancellationException &&
+                            throwable !is TimeoutCancellationException
+                        ) {
+                            throw throwable
+                        }
+                        val message = when (throwable) {
+                            is TimeoutCancellationException -> {
+                                if (receivedAnyEcgSample) {
+                                    "ECG stream stalled for more than 5 seconds"
+                                } else {
+                                    "ECG stream unavailable (no ECG packets received within 5 seconds)"
+                                }
+                            }
+                            else -> throwable.message ?: "ECG stream stopped unexpectedly"
+                        }
+                        scheduleStreamRestart(StreamChannel.ECG, message)
                     }
                     .collect { sample ->
+                        receivedAnyEcgSample = true
                         if (firstEcgSampleInSubscription) {
                             buffer.startNewSegment(sample.timestamp)
                             firstEcgSampleInSubscription = false
@@ -190,6 +270,13 @@ class EcgAcquisitionOwner(
                                 acquisition = EcgAcquisitionState.Streaming
                             )
                         }
+                        _sessionState.value = _sessionState.value.copy(
+                            lastEcgPacketEpochMillis = System.currentTimeMillis(),
+                            streamWarning = clearWarningPrefix(
+                                _sessionState.value.streamWarning,
+                                "ECG stream"
+                            )
+                        )
                         recordingWriter?.takeIf { it.isRecording }?.let { writer ->
                             try {
                                 writer.appendLive(
@@ -210,6 +297,7 @@ class EcgAcquisitionOwner(
                         publishSnapshotIfNeeded()
                     }
             } catch (throwable: Throwable) {
+                if (throwable is CancellationException) return@launch
                 setAcquisitionError(
                     throwable.message ?: "Unable to start ECG stream"
                 )
@@ -217,10 +305,50 @@ class EcgAcquisitionOwner(
         }
     }
 
+    private fun scheduleStreamRestart(channel: StreamChannel, message: String) {
+        if (!isStarted) return
+        _sessionState.value = when (channel) {
+            StreamChannel.ECG -> _sessionState.value.copy(
+                acquisition = EcgAcquisitionState.Starting,
+                streamWarning = message
+            )
+            StreamChannel.HR -> _sessionState.value.copy(
+                streamWarning = message
+            )
+        }
+        val existingJob = when (channel) {
+            StreamChannel.HR -> hrRestartJob
+            StreamChannel.ECG -> ecgRestartJob
+        }
+        if (existingJob?.isActive == true) return
+        val restartJob = ownerScope.launch {
+            if (!isActive) return@launch
+            delay(STREAM_RESTART_DELAY_MS)
+            if (!isStarted) return@launch
+            if (channel == StreamChannel.ECG) {
+                firstEcgSampleInSubscription = true
+            }
+            startStream(channel)
+        }
+        when (channel) {
+            StreamChannel.HR -> hrRestartJob = restartJob
+            StreamChannel.ECG -> ecgRestartJob = restartJob
+        }
+    }
+
+    private fun clearWarningPrefix(current: String?, prefix: String): String? {
+        if (current == null) return null
+        return if (current.startsWith(prefix)) null else current
+    }
+
     private fun setAcquisitionError(message: String) {
+        isStarted = false
+        stopRecording()
         publishSnapshot()
         _sessionState.value = _sessionState.value.copy(
-            acquisition = EcgAcquisitionState.Error(message)
+            acquisition = EcgAcquisitionState.Error(message),
+            plot = EcgPlotState.STOPPED,
+            streamWarning = message
         )
     }
 
@@ -230,5 +358,16 @@ class EcgAcquisitionOwner(
 
     private fun publishSnapshot() {
         _snapshot.value = buffer.snapshot()
+    }
+
+    companion object {
+        private const val HR_STALL_TIMEOUT_SECONDS = 5L
+        private const val ECG_STALL_TIMEOUT_SECONDS = 5L
+        private const val STREAM_RESTART_DELAY_MS = 3_000L
+    }
+
+    private enum class StreamChannel {
+        HR,
+        ECG
     }
 }
