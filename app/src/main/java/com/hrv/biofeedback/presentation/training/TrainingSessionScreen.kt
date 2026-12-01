@@ -231,6 +231,7 @@ fun TrainingSessionScreen(
                         breathingRateBpm = breathingRate,
                         peakTroughAmplitude = metrics.peakTroughAmplitude,
                         inhaleRatio = settings.inhaleRatio.toFloat(),
+                        currentHeartRate = metrics.hr,
                         modifier = Modifier.fillMaxWidth()
                     )
 

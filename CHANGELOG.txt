@@ -1,3 +1,12 @@
+20261201-13:40
+- get rid of annoying inhale/exhale tones
+• Inhale: short 880 Hz tick
+• Exhale: short 440 Hz tock
+• Duration: 45 ms
+• Each cue fires only at the beginning of its phase
+• Removed continuous rising/falling tones
+- "Heart rate - match the wave" change to "Heart Rate nn - match the wave"
+
 20261201-13:35
 - fix vibration bug
 - change behavior so only a pulse at the beginning of each phase, not continuous

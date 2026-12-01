@@ -146,15 +146,10 @@ fun BreathingPacer(
                 tonePlayer?.stop()
                 if (audioCuesEnabled && tonePlayer != null) {
                     launch(Dispatchers.Default) {
-                        val remainingMs = if (newPhase == BreathingPhase.INHALE) {
-                            inhaleDurationMs - cycleOffsetMs
-                        } else {
-                            exhaleDurationMs - (cycleOffsetMs - inhaleDurationMs)
-                        }
                         if (newPhase == BreathingPhase.INHALE) {
-                            tonePlayer.playRisingTone(remainingMs.coerceAtLeast(1L).toInt())
+                            tonePlayer.playTick()
                         } else {
-                            tonePlayer.playFallingTone(remainingMs.coerceAtLeast(1L).toInt())
+                            tonePlayer.playTock()
                         }
                     }
                 }
@@ -239,13 +234,11 @@ fun BreathingPacer(
     }
 }
 
-/**
- * Generates continuous rising/falling tones for breathing guidance.
- * Uses a warm sine wave with harmonics for a relaxing sound.
- */
+/** Generates a short tick or tock at each breathing phase boundary. */
 private class BreathingTonePlayer(private var volume: Int) {
     companion object {
         private const val SAMPLE_RATE = 22050
+        private const val CUE_DURATION_MS = 45
     }
 
     private var audioTrack: AudioTrack? = null
@@ -253,14 +246,12 @@ private class BreathingTonePlayer(private var volume: Int) {
 
     fun setVolume(v: Int) { volume = v }
 
-    fun playRisingTone(durationMs: Int) {
-        // Frequency sweeps from 220 Hz to 440 Hz (A3 to A4) — gentle octave rise
-        playToneSweep(220.0, 440.0, durationMs)
+    fun playTick() {
+        playCue(frequencyHz = 880.0)
     }
 
-    fun playFallingTone(durationMs: Int) {
-        // Frequency sweeps from 440 Hz down to 220 Hz
-        playToneSweep(440.0, 220.0, durationMs)
+    fun playTock() {
+        playCue(frequencyHz = 440.0)
     }
 
     fun stop() {
@@ -276,11 +267,11 @@ private class BreathingTonePlayer(private var volume: Int) {
         audioTrack = null
     }
 
-    private fun playToneSweep(startFreq: Double, endFreq: Double, durationMs: Int) {
+    private fun playCue(frequencyHz: Double) {
         val currentGeneration = ++generation
         stopTrack()
 
-        val numSamples = SAMPLE_RATE * durationMs / 1000
+        val numSamples = SAMPLE_RATE * CUE_DURATION_MS / 1000
         if (numSamples <= 0) return
 
         val samples = ShortArray(numSamples)
@@ -289,25 +280,17 @@ private class BreathingTonePlayer(private var volume: Int) {
         var phaseAccum = 0.0
         for (i in 0 until numSamples) {
             val t = i.toDouble() / numSamples
-            // Smooth frequency sweep (logarithmic for perceptual linearity)
-            val freq = startFreq * Math.pow(endFreq / startFreq, t)
-
-            // Fade envelope: smooth in/out to avoid clicks
             val envelope = when {
                 t < 0.05 -> t / 0.05
                 t > 0.95 -> (1.0 - t) / 0.05
                 else -> 1.0
             }
 
-            // Fundamental + soft 2nd harmonic for warmth
             val fundamental = sin(phaseAccum)
-            val harmonic = 0.3 * sin(phaseAccum * 2.0)
-            val sample = amplitude * envelope * (fundamental + harmonic) / 1.3
+            val sample = amplitude * envelope * fundamental
 
             samples[i] = sample.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-
-            // Accumulate phase (prevents discontinuities in frequency sweep)
-            phaseAccum += 2.0 * PI * freq / SAMPLE_RATE
+            phaseAccum += 2.0 * PI * frequencyHz / SAMPLE_RATE
         }
 
         if (generation != currentGeneration) return

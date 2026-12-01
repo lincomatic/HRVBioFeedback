@@ -47,6 +47,7 @@ import kotlin.math.sin
  * @param peakTroughAmplitude Session peak-to-trough for target amplitude
  * @param inhaleRatio Fraction of cycle spent on inhale (0.4 = 40%)
  * @param elapsedSeconds Current session elapsed time (for phase sync)
+ * @param currentHeartRate Optional current heart rate displayed before the target-wave label
  */
 @Composable
 fun HrTraceChart(
@@ -56,7 +57,8 @@ fun HrTraceChart(
     peakTroughAmplitude: Double = 0.0,
     inhaleRatio: Float = 0.4f,
     maxPoints: Int = 120,
-    lineColor: Color = ChartLine
+    lineColor: Color = ChartLine,
+    currentHeartRate: Int? = null
 ) {
     val textMeasurer = rememberTextMeasurer()
     val labelColor = TextSecondary
@@ -66,7 +68,13 @@ fun HrTraceChart(
 
     Column(modifier = modifier) {
         Text(
-            text = if (showTarget) "Heart Rate — match the wave" else "Heart Rate Trace",
+            text = if (showTarget) {
+                val heartRatePrefix =
+                    currentHeartRate?.takeIf { it > 0 }?.let { "$it bpm " } ?: ""
+                "${heartRatePrefix}Heart Rate — match the wave"
+            } else {
+                "Heart Rate Trace"
+            },
             style = MaterialTheme.typography.labelMedium,
             color = labelColor,
             modifier = Modifier.padding(bottom = 4.dp)
